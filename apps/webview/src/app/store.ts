@@ -51,8 +51,9 @@ import {
 import { confirmPendingPrompts } from './store/pending-prompts.js'
 import { normalizedModelSelection } from './store/model-catalog.js'
 import { parsePluginInventory } from './store/plugin-parsers.js'
-import { isSessionSummary, readPersistedWebviewState } from './store/session-guards.js'
-import type { ProjectionSequenceIndex } from './store/session-projection.js'
+import { isSessionSummary, persistableDrafts, readPersistedWebviewState } from './store/session-guards.js'
+import { draftSnapshot, subscribeDrafts } from './draft-store.js'
+import { clearedActiveSession, type ProjectionSequenceIndex } from './store/session-projection.js'
 import { refreshSessions, selectStartupSessionId } from './store/session-registry.js'
 import { isSubagentView, parseSubagentCatalog } from './store/subagent.js'
 import { object } from './store/unknown-record.js'
@@ -85,6 +86,8 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   const vscodeApi = getVsCodeApi()
   let persistedWebviewState = readPersistedWebviewState(vscodeApi.getState())
   let composerPreferences = persistedWebviewState.composerPreferences ?? {}
+  const savedDrafts = persistedWebviewState.drafts ?? {}
+  let savedDraftsTaken = false
   let state = createInitialState(composerPreferences)
   let disposed = false
   const questionSettlements = new QuestionSettlements()
@@ -212,13 +215,35 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   })
   const persistWebviewState = (overrides: { readonly activeSessionId?: string } = {}): void => {
     if (disposed) return
-    const activeSessionId = overrides.activeSessionId ?? state.activeSessionId
-    persistedWebviewState =
-      activeSessionId === undefined
-        ? { version: 1, composerPreferences }
-        : { version: 1, composerPreferences, activeSessionId }
+    const activeSessionId = state.surface?.sessionId ?? overrides.activeSessionId ?? state.activeSessionId
+    // Until the composer has taken the saved drafts, keep them in the state.
+    const drafts = persistableDrafts(
+      savedDraftsTaken ? draftSnapshot() : { ...savedDrafts, ...draftSnapshot() },
+    )
+    persistedWebviewState = {
+      version: 1,
+      composerPreferences,
+      ...(activeSessionId === undefined ? {} : { activeSessionId }),
+      ...(Object.keys(drafts).length === 0 ? {} : { drafts }),
+    }
     vscodeApi.setState(persistedWebviewState)
   }
+  // Unsent composer text survives a rebuilt Webview (window reload, moving the
+  // view). Writes are batched while typing and flushed when the page goes away.
+  let draftPersistTimer: ReturnType<typeof setTimeout> | undefined
+  const flushDrafts = (): void => {
+    if (draftPersistTimer !== undefined) clearTimeout(draftPersistTimer)
+    draftPersistTimer = undefined
+    persistWebviewState()
+  }
+  const unsubscribeDrafts = subscribeDrafts(() => {
+    if (disposed || draftPersistTimer !== undefined) return
+    draftPersistTimer = setTimeout(flushDrafts, 300)
+  })
+  const flushOnHide = (): void => {
+    if (draftPersistTimer !== undefined) flushDrafts()
+  }
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', flushOnHide)
   const rememberComposerConfiguration = (configuration: AgentConfiguration): void => {
     if (disposed) return
     const model = normalizedModelSelection(configuration.model)
@@ -231,6 +256,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   }
   const callbacks: { openCreatedSession?: (sessionId: string) => Promise<void> } = {}
   let refreshVersion = 0
+  let archivedLoadVersion = 0
   let goalActivationAvailable = false
   let queueReadGeneration = 0
   let goalReadGeneration = 0
@@ -366,18 +392,26 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
    * an empty list would claim the host holds no archived sessions.
    */
   const loadArchivedSessions = async (): Promise<void> => {
+    if (disposed) return
+    const version = ++archivedLoadVersion
+    const { connectionEpoch, archivedSessionIds } = state
     const result = await client.request<unknown>({
       type: 'session.list',
       requestId: requestId(),
       payload: { archived: true },
     })
+    if (disposed || version !== archivedLoadVersion || state.connectionEpoch !== connectionEpoch) return
     const sessions = strictListValues(object(result)?.items, isSessionSummary)
     if (sessions === undefined) return
-    setState((current) =>
-      sameSessionSummaryList(current.archivedSessions, sessions)
+    setState((current) => {
+      // A newer archive snapshot or a local mutation can finish while this list is in flight.
+      const archiveIds =
+        archivedSessionIds === current.archivedSessionIds ? undefined : new Set(current.archivedSessionIds)
+      const rows = archiveIds === undefined ? sessions : sessions.filter(({ id }) => archiveIds.has(id))
+      return sameSessionSummaryList(current.archivedSessions, rows)
         ? current
-        : { ...current, archivedSessions: sessions },
-    )
+        : { ...current, archivedSessions: rows }
+    })
   }
   const applyBusyEnter = (values: Readonly<Record<string, unknown>>): void => {
     const conversation = object(values['ui-conversation'])
@@ -617,14 +651,37 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     // session switcher has to reflect that backend, not the previous one.
     void refresh()
   }
+  let editorReplacementVersion = 0
+  let appliedEditorReplacement = 0
   const openCreatedSession = async (sessionId: string): Promise<void> => {
     if (state.surface?.kind === 'editor') {
-      await client.request<unknown>({
-        type: 'surface.openInEditor',
-        requestId: requestId(),
-        payload: { sessionId, replaceCurrent: true },
-      })
-      setState((current) => ({ ...current, surface: { kind: 'editor', sessionId } }))
+      const replacement = ++editorReplacementVersion
+      const intent = openIntent
+      let result: unknown
+      try {
+        result = await client.request<unknown>({
+          type: 'surface.openInEditor',
+          requestId: requestId(),
+          payload: { sessionId, replaceCurrent: true },
+        })
+      } catch (error) {
+        if (openIntent !== intent && object(error)?.code === 'REQUEST_CANCELLED') return
+        throw error
+      }
+      if (disposed || replacement < appliedEditorReplacement || object(result)?.rebound === false) return
+      appliedEditorReplacement = replacement
+      if (state.surface?.sessionId !== sessionId) {
+        // Binding is already committed. Retire the previous conversation even
+        // if the new session history needs a retry, and persist the new owner.
+        void featureActions.discardEditorContextForSessionSwitch(sessionId)
+        setState((current) => ({
+          ...current,
+          ...clearedActiveSession(current, current.activeSessionId ?? ''),
+          transcript: undefined,
+          surface: { kind: 'editor', sessionId },
+        }))
+        persistWebviewState()
+      }
       await open(sessionId)
     } else await openSession(sessionId)
   }
@@ -732,6 +789,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   })
   const settingsActions = createSettingsActions({
     client,
+    getState: () => state,
     setState,
     refreshModelCatalog: globalCatalogs.refreshModels,
     applyBusyEnter,
@@ -808,9 +866,13 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
    * opens its own tab. The sidebar always navigates locally, independently of
    * how many editor tabs exist.
    */
+  const openSessionInEditor = (sessionId: string, title?: string): Promise<void> => {
+    if (state.surface?.kind === 'editor') openIntent += 1
+    return surfaceActions.methods.openSessionInEditor(sessionId, title)
+  }
   const openSession = (sessionId: string): Promise<void> => {
     if (state.surface?.kind === 'editor') {
-      if (state.surface.sessionId !== sessionId) return surfaceActions.methods.openSessionInEditor(sessionId)
+      if (state.surface.sessionId !== sessionId) return openSessionInEditor(sessionId)
       if (state.surface.parentSessionId !== undefined)
         return open(sessionId, { parentSessionId: state.surface.parentSessionId })
     }
@@ -819,7 +881,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
   const openSubagentInEditor = async (entry: SubagentView): Promise<void> => {
     if (entry.mode === 'external') throw new Error(translate('subagents.externalUnavailable'))
     const title = [entry.name, entry.label?.trim()].filter(Boolean).join(' · ')
-    await surfaceActions.methods.openSessionInEditor(entry.id, title || undefined)
+    await openSessionInEditor(entry.id, title || undefined)
   }
   const store: StoreWithoutStateView = {
     ...accountActions.methods,
@@ -827,6 +889,7 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     ...featureActions.methods,
     ...surfaceActions.methods,
     openSession,
+    openSessionInEditor,
     ...settingsActions,
     ...feedbackActions,
     ...interactionActions,
@@ -915,11 +978,22 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
     loadTranscriptContent: async (nodeId) => {
       const window = state.transcript
       if (window === undefined) throw new Error('Transcript content is unavailable.')
+      const version = openVersion
+      const epoch = state.connectionEpoch
       const result = await client.request<{ readonly content?: unknown }>({
         type: 'session.transcript.content',
         requestId: requestId(),
         payload: { sessionId: window.sessionId, revision: window.revision, nodeId },
       })
+      if (
+        disposed ||
+        openVersion !== version ||
+        state.connectionEpoch !== epoch ||
+        state.transcript?.sessionId !== window.sessionId ||
+        state.transcript.historical !== window.historical ||
+        (window.historical && state.transcript.revision !== window.revision)
+      )
+        throw new DOMException('Transcript view has changed.', 'AbortError')
       if (typeof result?.content !== 'string') throw new Error('Transcript content is unavailable.')
       return result.content
     },
@@ -1041,9 +1115,24 @@ export function createAppStore(client = new ProtocolClient(getVsCodeApi())): App
       persistWebviewState()
       if (openingSessionsDrawer) void refresh()
     },
+    takeSavedDrafts: () => {
+      // A later remount reads the freshest saved text, including a pending write.
+      if (draftPersistTimer !== undefined) flushDrafts()
+      const pending = state.pendingSession
+      const pendingOwner = pending === undefined ? undefined : `pending:${pending.revision}`
+      const pendingText = pendingOwner === undefined ? undefined : draftSnapshot()[pendingOwner]
+      savedDraftsTaken = true
+      return {
+        ...persistedWebviewState.drafts,
+        ...(pendingOwner === undefined || pendingText === undefined ? {} : { [pendingOwner]: pendingText }),
+      }
+    },
     dispose: () => {
       if (disposed) return
+      if (draftPersistTimer !== undefined) flushDrafts()
       disposed = true
+      unsubscribeDrafts()
+      if (typeof window !== 'undefined') window.removeEventListener('pagehide', flushOnHide)
       retryDelays.dispose()
       // Retire in-flight opens and release their bounded snapshots immediately.
       pendingOpenBuffer.clear()

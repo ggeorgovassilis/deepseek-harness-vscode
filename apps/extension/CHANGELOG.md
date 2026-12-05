@@ -6,6 +6,38 @@ Release entries describe behaviour at that release. `Unreleased` lists changes a
 
 ## Unreleased
 
+### Changes
+
+- Restored sessions return to the active list when the Host confirms the archive change.
+- Add exact compatibility with DSH `0.2.3-alpha.3`, including Session V4 side-origin handling.
+
+### 更新内容
+
+- Host 确认取消归档后，会话重新出现在活动列表中。
+- 新增 DSH `0.2.3-alpha.3` 精确适配，支持 Session V4 的 `side` 来源字段。
+
+## 0.4.11
+
+### Changes
+
+- **Focused chat and subagents.** Follow delegated work inline and open child sessions in editor tabs. Focused chat groups thinking and tool steps, respects DSH's collapse timing, and keeps quiet process summaries stable while announcing tool failures.
+- **Sessions, drafts and attachments.** Session search waits for current results, and drafts stay with their conversations across reloads. Editor chat reuses and focuses an already-open blank session. You can pick multiple attachments at once. Retrying an earlier attachment prompt asks you to add the files again. Send and Stop remain separately clickable while the agent is running.
+- **Review and export.** Review successive edits to the same file individually and compare a recorded edit in VS Code when its prior content can be reconstructed. Checkpoints refresh the change list before taking a snapshot. Export shows progress while choosing and writing a file. Weekly schedules preserve the selected weekdays in local time.
+- **Settings and recovery.** General settings follow the DSH `0.2.2-rc.5` permission and presentation schema. Model edits save to the selected provider, including custom MiniMax model lists. Connection failures expose recovery and diagnostic actions, and the output channel records stalled chat delivery.
+- **Security.** Tighten local process discovery, connection and workspace trust checks, and update bundled `undici`, `zod` and `markdown-it`. Editor-context and navigation actions require a trusted workspace.
+
+### 更新内容
+
+- **专注聊天和子代理。** 可在聊天中跟进委派进度，并在编辑器标签页打开子会话。专注布局将思考与工具步骤分组，按 DSH 设置折叠过程。安静模式会稳定显示摘要并播报工具失败。
+- **会话、草稿和附件。** 会话搜索等待当前查询结果，重载后草稿仍属于原会话。新建会话复用已打开的空白会话时，会聚焦对应的编辑器标签页。支持一次选择多个附件，重试历史附件消息时会提示重新添加。会话运行中可以分别点击发送和停止。
+- **变更审查和导出。** 同一文件的多次编辑可逐条审查。能重建修改前内容时，可在 VS Code 中打开比较。创建检查点前会刷新变更列表。导出在选择及写入文件期间显示进度，每周定时任务按本地时间保留所选星期。
+- **设置与恢复。** 常规设置对齐 DSH `0.2.2-rc.5` 的权限与显示设置。模型编辑会保存到所选供应商，包括 MiniMax 自定义模型列表。连接失败时可直接重连或打开诊断，聊天投递停滞会写入输出通道。
+- **安全。** 加强本地进程发现、连接和工作区信任检查，更新内置的 `undici`、`zod` 和 `markdown-it`。编辑器上下文和导航操作要求工作区受信任。
+
+### PR acknowledgements / PR 致谢
+
+- Thanks to [@ggeorgovassilis](https://github.com/ggeorgovassilis) for the security hardening and stalled-delivery diagnostics. 感谢加强安全检查及补充聊天投递诊断。 [#67](https://github.com/Jabofish/deepseek-harness-vscode/pull/67) · [#69](https://github.com/Jabofish/deepseek-harness-vscode/pull/69)
+
 ## 0.4.10
 
 ### Changes
