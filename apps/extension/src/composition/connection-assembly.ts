@@ -20,6 +20,7 @@ import {
   type ConnectionRequest,
 } from '@dsh-vscode/application'
 import { VersionedBackendFactory } from '@dsh-vscode/dsh-adapter/backend-factory'
+import { DEFAULT_INSTALL_DSH_VERSION } from '@dsh-vscode/dsh-adapter/contracts'
 import { VersionedBackendProbe } from '@dsh-vscode/dsh-adapter/probe'
 import { redactText } from '@dsh-vscode/dsh-adapter/redaction'
 import { runtimeNpmEnvironment, streamRuntimeCommand } from '../vscode/runtime-command.js'
@@ -36,12 +37,12 @@ import { MacOsProcessDiscoveryProvider } from '../backend/discovery/macos-proces
 import { WindowsProcessDiscoveryProvider } from '../backend/discovery/windows-process-provider.js'
 import { DshProcessSupervisor } from '../backend/process-supervisor.js'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
-import { DshRuntimeLocator, readStoredRuntimePath } from '../backend/runtime-locator.js'
+import { DshRuntimeLocator, readStoredRuntimePath, runtimePathKey } from '../backend/runtime-locator.js'
 import { resolveNpmExecutable } from '../backend/runtime-paths.js'
 import { resolveWindowsShim } from '../backend/windows-shim.js'
 import type { VsCodeConfigurationSource } from '../config/configuration-source.js'
 import { normalizeServerUrl } from '../config/configuration-source.js'
-import { DSH_PACKAGE } from '../constants.js'
+import { INSTALL_ARGUMENTS } from '../constants.js'
 import { RuntimeInstaller } from '../vscode/install-runtime.js'
 import {
   DshRuntimeUpdater,
@@ -73,6 +74,13 @@ import { resolveCompanionPackageManager } from '../editor/companion-prerequisite
 
 const execFileAsync = promisify(execFile)
 const RUNTIME_PATH_STATE_KEY = 'dsh.runtime.lastKnownPath'
+const APPROVED_RUNTIME_PATHS_STATE_KEY = 'dsh.runtime.approvedExecutablePaths'
+const MAX_APPROVED_RUNTIME_PATHS = 16
+
+function readApprovedRuntimePaths(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+}
 
 /** F5 explicitly requests a fresh owned runtime instead of discovering a stale companion. */
 function usesDevelopmentRuntime(context: Pick<vscode.ExtensionContext, 'extensionMode'>): boolean {
@@ -113,6 +121,14 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     onRuntimeUpdateProgress,
     onRuntimeUpdateRestart,
   } = deps
+  const rememberApprovedExecutable = async (candidate: string): Promise<void> => {
+    const key = runtimePathKey(candidate, platform())
+    const existing = readApprovedRuntimePaths(
+      context.globalState.get<unknown>(APPROVED_RUNTIME_PATHS_STATE_KEY),
+    )
+    const next = [key, ...existing.filter((entry) => entry !== key)].slice(0, MAX_APPROVED_RUNTIME_PATHS)
+    await context.globalState.update(APPROVED_RUNTIME_PATHS_STATE_KEY, next)
+  }
   const runtimeLocator = new DshRuntimeLocator({
     os: platform(),
     configuredPath: () => configuration.read().runtime.executablePath,
@@ -123,17 +139,22 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       void context.globalState.update(RUNTIME_PATH_STATE_KEY, hint)
     },
     confirmRuntimePath: async (candidate) => {
+      const key = runtimePathKey(candidate, platform())
+      const approved = readApprovedRuntimePaths(
+        context.globalState.get<unknown>(APPROVED_RUNTIME_PATHS_STATE_KEY),
+      )
+      if (approved.includes(key)) return true
       // A configured executable is run (`--version`) before any DSH identity
-      // check. Only the user can have placed a machine-scoped path, so ask
-      // once before executing it; declining leaves discovery to the normal scan.
+      // check. Ask once per path and persist the user's explicit approval.
       const action = 'Run DSH executable'
-      return (
+      const confirmed =
         (await vscode.window.showWarningMessage(
           `JaboDSH will run ${candidate} to detect the DSH runtime. Only continue if you set this path yourself.`,
           { modal: true },
           action,
         )) === action
-      )
+      if (confirmed) await rememberApprovedExecutable(candidate)
+      return confirmed
     },
     logProbeFailure: (failure) =>
       diagnostics.log('warn', 'runtime-probe-failed', {
@@ -273,7 +294,6 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
   const supervisor = new DshProcessSupervisor({
     managedPort: () => (usesDevelopmentRuntime(context) ? 0 : configuration.read().connection.managedPort),
     workingDirectory: () => currentWorkspaceFolder()?.uri.fsPath ?? process.cwd(),
-    toolMode: () => configuration.read().defaultAgent.toolMode,
     additionalArguments: async (_runtime, signal) => {
       const manager = await resolveCompanionPackageManager(signal)
       companionPackageManagerDirectory = manager.directory
@@ -485,7 +505,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       const npm = resolveNpmExecutable(os, extensionRuntimePathEntries(os, process.env))
       let resume: (() => Promise<void>) | undefined
       try {
-        await executeRuntimeCommand(npm, ['install', '--global', DSH_PACKAGE], {
+        await executeRuntimeCommand(npm, INSTALL_ARGUMENTS, {
           timeout: RUNTIME_INSTALL_TIMEOUT_MS,
           maxBuffer: RUNTIME_INSTALL_MAX_BUFFER,
           beforeReplace: async () => {
@@ -499,7 +519,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
     verifyInstall: async () => {
       runtimeLocator.invalidate()
       try {
-        const verified = (await runtimeLocator.locate()).runtime?.supported === true
+        const verified = await runtimeLocator.verifyNpmGlobalRuntime(DEFAULT_INSTALL_DSH_VERSION)
         appendInstallStatus(
           verified
             ? 'DSH installed and verified.'
@@ -514,6 +534,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       }
     },
     verifyExecutable: async (executable) => (await runtimeLocator.inspectExecutable(executable)).supported,
+    onApprovedExecutable: rememberApprovedExecutable,
   })
   const runtimeUpdater = new DshRuntimeUpdater({
     npmExecutable: () => {
@@ -524,6 +545,7 @@ export function createRuntimeAssembly(deps: RuntimeAssemblyDependencies): Runtim
       runtimeLocator.invalidate()
       return (await runtimeLocator.locate(signal)).runtime
     },
+    verifyGlobalRuntime: (version, signal) => runtimeLocator.verifyNpmGlobalRuntime(version, signal),
     activeVersion: () => {
       const state = coordinator.getState()
       return state.kind === 'connected' ? state.backend.capabilities.dshVersion : undefined

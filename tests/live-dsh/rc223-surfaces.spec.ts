@@ -3,13 +3,15 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime } from './harness.js'
+import { canConnect, LIVE_TIMEOUT_MS, startManagedRuntime, runtimePackageRoot } from './harness.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
 const protocols: Readonly<Record<string, string>> = {
   '0.2.2-rc.3': 'rc223',
   '0.2.2-rc.4': 'rc224',
   '0.2.2-rc.5': 'rc225',
+  '0.2.3-alpha.1': 'alpha231',
+  '0.2.3-alpha.2': 'alpha232',
 }
 const enabled = process.env.DSH_LIVE_SMOKE === '1' && protocols[version] !== undefined
 
@@ -56,9 +58,7 @@ describe.skipIf(!enabled)('native rc223 imported history and export', () => {
       const home = await mkdtemp(path.join(os.tmpdir(), 'dsh-live-rc223-import-'))
       let runtime: Awaited<ReturnType<typeof startManagedRuntime>> | undefined
       try {
-        const runtimeRequire = createRequire(
-          path.join(path.dirname(path.dirname(executable)), 'package.json'),
-        )
+        const runtimeRequire = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
         const importerEntry = runtimeRequire.resolve('@deepseek-ai/dsh-deepseek-chat-import')
         const zip = createRequire(importerEntry)('fflate') as {
           zipSync(entries: Record<string, Uint8Array>): Uint8Array

@@ -11,20 +11,24 @@ import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/
 import type { AlphaEventSource } from '../../packages/dsh-adapter/src/versions/alpha/events.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { redactText } from '../../packages/dsh-adapter/src/redaction.js'
-import { canConnect, startManagedRuntime, spawnManagedChild } from './harness.js'
+import { canConnect, startManagedRuntime, spawnManagedChild, runtimePackageRoot } from './harness.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION ?? ''
+const blockingApproval = [
+  '0.2.2-alpha.2',
+  '0.2.2-alpha.3',
+  '0.2.2-rc.1',
+  '0.2.2-rc.2',
+  '0.2.2-rc.3',
+  '0.2.2-rc.4',
+  '0.2.2-rc.5',
+  '0.2.3-alpha.1',
+  '0.2.3-alpha.2',
+  '0.2.3-alpha.3',
+].includes(version)
 const enabled =
   process.env.DSH_LIVE_SMOKE === '1' &&
-  [
-    '0.2.1-alpha.2',
-    '0.2.1-rc.3',
-    '0.2.1-rc.4',
-    '0.2.1-rc.5',
-    '0.2.2-alpha.2',
-    '0.2.2-alpha.3',
-    '0.2.2-rc.1',
-  ].includes(version)
+  (blockingApproval || ['0.2.1-alpha.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5'].includes(version))
 
 // Test-only Remote invokes the real question owner. Native Session.append records
 // the caller's tool boundaries; the question service, Gateway, Inbox, driver and
@@ -140,7 +144,7 @@ describe.skipIf(!enabled)('real DSH question lifecycle in an isolated profile', 
       }
     }
     try {
-      const requireRuntime = createRequire(path.join(path.dirname(path.dirname(executable)), 'package.json'))
+      const requireRuntime = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
       const plugin = path.join(home, 'question-probe.mjs')
       const patchFile = path.join(home, 'questions.patch.yml')
       await writeFile(
@@ -238,7 +242,7 @@ describe.skipIf(!enabled)('real DSH question lifecycle in an isolated profile', 
         { id: 'first', response: ['One'] },
         { id: 'second', response: 'fixture answer' },
       ]
-      if (['0.2.2-alpha.2', '0.2.2-alpha.3', '0.2.2-rc.1'].includes(version)) {
+      if (blockingApproval) {
         const approvalCall = randomUUID()
         await invoke('approval', { callId: approvalCall })
         await vi.waitFor(

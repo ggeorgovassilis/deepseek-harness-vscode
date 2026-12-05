@@ -41,6 +41,8 @@ export interface DshUpdateSnapshot {
   readonly currentVersion?: string
   readonly currentSource?: DshRuntime['source']
   readonly globalVersion?: string
+  /** npm lists the version, but its launcher failed verification. It may be reinstalled. */
+  readonly globalLauncherUnverified?: true
   readonly latestVersion?: string
   readonly latestTagVersion?: string
   readonly nextTagVersion?: string
@@ -81,6 +83,8 @@ export interface BackendCapabilities {
   readonly subagentImagePrompts?: boolean
   /** Selected exact adapter exposes a real archive restoration operation. */
   readonly sessionRestore?: boolean
+  /** False when the selected adapter cannot produce a session ZIP archive. */
+  readonly sessionZipExport?: boolean
   /** New Session names a reusable workspace blank, respecting an explicitly requested preset. */
   readonly blankSessionReuse?: boolean
   /** Exact adapter exposes alpha171 Job Controller list/follow/kill endpoints. */

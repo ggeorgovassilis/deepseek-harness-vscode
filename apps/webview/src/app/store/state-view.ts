@@ -34,6 +34,7 @@ export const STATE_VIEW_KEYS_B = [
   'permissionPresets',
   'newSessionPermissionPresets',
   'newSessionPermissionDefault',
+  'newSessionPermissionDefaultOptions',
   'commands',
   'pluginInventoryRevision',
   'pluginInstallProgress',
@@ -59,6 +60,7 @@ export const STATE_VIEW_KEYS_B = [
 
 export const STATE_VIEW_KEYS_C = [
   'subagents',
+  'subagentActivities',
   'activeSubagent',
   'queue',
   'editorContext',
@@ -70,6 +72,7 @@ export const STATE_VIEW_KEYS_C = [
   'tasks',
   'tasksLoading',
   'taskScope',
+  'taskIncludeCompleted',
   'tasksComplete',
   'tasksOmittedSessions',
   'checkpoints',

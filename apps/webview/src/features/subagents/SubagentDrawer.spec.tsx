@@ -109,4 +109,49 @@ describe('SubagentDrawer tree', () => {
     const diagnostic = screen.getByRole('treeitem', { name: 'broken · Corrupt child record' })
     expect(diagnostic.getAttribute('aria-disabled')).toBe('true')
   })
+
+  it('displays live activity headings and opens local children in an editor tab without triggering row open', () => {
+    const onOpenChild = vi.fn()
+    const onOpenInEditor = vi.fn()
+    const entry = child({ id: 'c1', label: 'Researcher', activity: 'running', mode: 'continuable' })
+    render(
+      <SubagentDrawer
+        parentSessionId="root"
+        catalog={catalog([entry])}
+        activities={{ c1: { sessionId: 'c1', phase: 'thinking' } }}
+        onLoadChildren={vi.fn().mockResolvedValue(catalog([entry]))}
+        onOpenChild={onOpenChild}
+        onOpenInEditor={onOpenInEditor}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Subagents: 1, 1 running' }))
+    expect(screen.getByText(/Thinking…/)).toBeDefined()
+    const action = screen.getByRole('button', { name: 'Open Researcher in editor' })
+    expect(action.tabIndex).toBe(0)
+    expect(fireEvent.keyDown(action, { key: 'Enter' })).toBe(true)
+    fireEvent.click(action)
+    expect(onOpenInEditor).toHaveBeenCalledWith(entry)
+    expect(onOpenChild).not.toHaveBeenCalled()
+  })
+
+  it('stops a running child from the tree and reports a refused stop', async () => {
+    const onOpenChild = vi.fn()
+    const onInterruptChild = vi.fn().mockRejectedValueOnce(new Error('Stop refused.'))
+    const entry = child({ id: 'c1', label: 'Researcher', activity: 'running', mode: 'one-shot' })
+    render(
+      <SubagentDrawer
+        parentSessionId="root"
+        catalog={catalog([entry])}
+        onLoadChildren={vi.fn().mockResolvedValue(catalog([entry]))}
+        onOpenChild={onOpenChild}
+        onInterruptChild={onInterruptChild}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Subagents: 1, 1 running' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop Researcher' }))
+    expect(onInterruptChild).toHaveBeenCalledWith(entry)
+    expect(onOpenChild).not.toHaveBeenCalled()
+    expect((await screen.findByRole('alert')).textContent).toBe('Stop refused.')
+  })
 })

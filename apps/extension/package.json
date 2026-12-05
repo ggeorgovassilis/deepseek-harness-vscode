@@ -2,7 +2,7 @@
   "name": "jabodsh",
   "displayName": "JaboDSH",
   "description": "Unofficial community client for DeepSeek Harness sessions, tools, and coding tasks.",
-  "version": "0.4.9",
+  "version": "0.4.11",
   "publisher": "Jabofish",
   "icon": "resources/jabodsh.png",
   "license": "MIT",
@@ -46,6 +46,7 @@
     "onCommand:dsh.openChatInEditor",
     "onCommand:dsh.moveChatToSidebar",
     "onCommand:dsh.openWebUi",
+    "onCommand:dsh.completionCue.test",
     "onCommand:dsh.installRuntime",
     "onCommand:dsh.addSelectionContext",
     "onCommand:dsh.addFileContext",
@@ -57,7 +58,10 @@
     "onCommand:dsh.installEditorCompanion",
     "onCommand:dsh.undoEditorEdit",
     "onView:dsh.sessionList",
-    "onCommand:dsh.openSessionList"
+    "onCommand:dsh.openSessionList",
+    "onCommand:dsh.openInSecondarySidebar",
+    "onCommand:dsh.authorizeExternalConnection",
+    "onCommand:dsh.clearExternalCredentials"
   ],
   "scripts": {
     "build": "node esbuild.mjs",
@@ -74,9 +78,9 @@
     "@dsh-vscode/timeline": "workspace:*",
     "@dsh-vscode/webview-protocol": "workspace:*",
     "llm-pricing": "0.20.0",
-    "undici": "7.29.0",
+    "undici": "7.30.1",
     "ws": "8.21.3",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/vscode": "1.125.0",
@@ -192,6 +196,10 @@
         "title": "JaboDSH: Show Redacted Diagnostics"
       },
       {
+        "command": "dsh.completionCue.test",
+        "title": "JaboDSH: Test Completion Cue"
+      },
+      {
         "command": "dsh.addSelectionContext",
         "title": "JaboDSH: Add Selection to Context",
         "icon": "$(selection)"
@@ -238,13 +246,11 @@
       },
       {
         "command": "dsh.authorizeExternalConnection",
-        "title": "Authorize External Connection",
-        "category": "DSH"
+        "title": "JaboDSH: Authorize External Connection"
       },
       {
         "command": "dsh.clearExternalCredentials",
-        "title": "Clear External Connection Credentials",
-        "category": "DSH"
+        "title": "JaboDSH: Clear External Connection Credentials"
       },
       {
         "command": "dsh.sessions.open",
@@ -464,8 +470,7 @@
           "when": "false"
         },
         {
-          "command": "dsh.openInSecondarySidebar",
-          "when": "false"
+          "command": "dsh.openInSecondarySidebar"
         },
         {
           "command": "dsh.openChatInEditor"
@@ -479,6 +484,9 @@
         },
         {
           "command": "dsh.showDiagnostics"
+        },
+        {
+          "command": "dsh.completionCue.test"
         },
         {
           "command": "dsh.addSelectionContext",
@@ -516,12 +524,10 @@
           "command": "dsh.undoEditorEdit"
         },
         {
-          "command": "dsh.authorizeExternalConnection",
-          "when": "false"
+          "command": "dsh.authorizeExternalConnection"
         },
         {
-          "command": "dsh.clearExternalCredentials",
-          "when": "false"
+          "command": "dsh.clearExternalCredentials"
         },
         {
           "command": "dsh.sessions.open",
@@ -548,8 +554,7 @@
           "when": "false"
         },
         {
-          "command": "dsh.openSessionList",
-          "when": "false"
+          "command": "dsh.openSessionList"
         }
       ]
     },
@@ -564,8 +569,19 @@
             "off"
           ],
           "default": "off",
-          "scope": "application",
-          "description": "Cue after a live response is rendered while the VS Code window is unfocused. Notification uses VS Code notifications; bell plays a brief sound in the chat. Notification and audio delivery follow the editor, browser and operating system settings."
+          "scope": "window",
+          "enumDescriptions": [
+            "Show a desktop notification on local Linux and macOS, or a VS Code notification.",
+            "Play a short chime in the chat.",
+            "No cue."
+          ],
+          "description": "Cue when a live response is rendered or the agent asks for input (question or approval) while the chat does not have focus, for example when the VS Code window is unfocused. Set it in User or Workspace settings. The bell plays in the chat Webview and may need one click inside the chat before the first sound. Run \"JaboDSH: Test Completion Cue\" to check the configured mode."
+        },
+        "dsh.completionCueWhenFocused": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "Play the cue even while the chat has focus, for reply completion and for questions or approvals that need input."
         },
         "dsh.editor.enabled": {
           "type": "boolean",
@@ -627,7 +643,8 @@
         "dsh.connection.runtimeVersion": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Optional explicit DSH wire version for an external instance whose runtime version cannot be discovered (for example a containerized DSH such as `0.2.1-alpha.2`). Bypasses the compatibility-fallback probe and selects the exact matching adapter. Leave empty to auto-detect."
+          "scope": "machine",
+          "markdownDescription": "Optional explicit DSH wire version for an external instance whose runtime version cannot be discovered (for example a containerized DSH such as `0.2.1-alpha.2`). Must be an exact package version; any other value is ignored. Bypasses the compatibility-fallback probe and selects the exact matching adapter. Leave empty to auto-detect."
         },
         "dsh.connection.attachPorts": {
           "type": "array",
@@ -641,13 +658,6 @@
           ],
           "scope": "machine",
           "description": "Explicit local attachment targets for auto and attach-only modes when no server URL is set. Never overridable by workspace settings. Setting this list disables fallback to other ports and automatic startup; reset the setting to restore automatic discovery."
-        },
-        "dsh.connection.discoveryTimeoutMs": {
-          "type": "integer",
-          "minimum": 100,
-          "maximum": 30000,
-          "default": 1500,
-          "description": "Maximum time for one local DSH discovery pass."
         },
         "dsh.connection.requestTimeoutMs": {
           "type": "integer",
@@ -667,47 +677,6 @@
           "default": true,
           "scope": "machine",
           "description": "Start a local DSH only after no compatible running instance can be attached. Never overridable by workspace settings."
-        },
-        "dsh.agent.defaultPreset": {
-          "type": "string",
-          "default": "standard",
-          "description": "Default DSH agent preset for new sessions; deployments may provide additional ids."
-        },
-        "dsh.agent.toolMode": {
-          "type": "string",
-          "enum": [
-            "native",
-            "ptc",
-            "code",
-            "both"
-          ],
-          "default": "native",
-          "description": "Default DSH tool mode for new sessions. Alpha runtimes use ptc; code is retained for published rc runtimes."
-        },
-        "dsh.agent.permissionPreset": {
-          "type": "string",
-          "default": "workspace-write",
-          "description": "Default permission preset supplied by the connected DSH permission plugin."
-        },
-        "dsh.agent.planMode": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable DSH plan mode by default for new sessions."
-        },
-        "dsh.model.provider": {
-          "type": "string",
-          "default": "",
-          "description": "Optional default provider id. Leave empty to use DSH configuration."
-        },
-        "dsh.model.id": {
-          "type": "string",
-          "default": "",
-          "description": "Optional default model id. Leave empty to use DSH configuration."
-        },
-        "dsh.model.reasoningLevel": {
-          "type": "string",
-          "default": "",
-          "description": "Optional default reasoning level when supported by the selected model."
         },
         "dsh.checkpoints.enabled": {
           "type": "boolean",

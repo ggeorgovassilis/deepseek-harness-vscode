@@ -265,7 +265,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
     if (
       dshState.status !== 'ready' ||
       !dshSettingsSnapshotFresh ||
-      !isValidGeneralSettingChange(dshState.snapshot, path, value)
+      !isValidGeneralSettingChange(dshState.snapshot, path, value, props.permissionDefaultOptions)
     )
       return
     const expectedRevision = settingsNamespaceRevision(dshState.snapshot, namespaceInPath(path))
@@ -403,6 +403,7 @@ export function SettingsDrawer(props: SettingsDrawerProps): ReactElement {
       : (dshUpdate?.latestVersion ?? availableDshVersions[0])
   const selectedDshVersionAlreadyInstalled =
     dshUpdate?.status === 'ready' &&
+    dshUpdate.globalLauncherUnverified !== true &&
     effectiveSelectedDshVersion !== undefined &&
     dshUpdate.globalVersion === effectiveSelectedDshVersion
 

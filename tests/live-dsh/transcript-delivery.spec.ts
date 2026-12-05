@@ -4,14 +4,16 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { startManagedRuntime, canConnect } from './harness.js'
+import { startManagedRuntime, canConnect, runtimePackageRoot } from './harness.js'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { TranscriptWindowService } from '../../apps/extension/src/view/transcript-window.js'
 import type { BackendEvent } from '../../packages/domain/src/events.js'
 
 const version = process.env.DSH_LIVE_RUNTIME_VERSION
-const enabled = process.env.DSH_LIVE_SMOKE === '1' && ['0.2.1-alpha.2', '0.2.2-rc.1'].includes(version ?? '')
+const enabled =
+  process.env.DSH_LIVE_SMOKE === '1' &&
+  ['0.2.1-alpha.2', '0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'].includes(version ?? '')
 const answer = 'Native delivery recovery fixture answer'
 
 /** Test producer using Session.append at the pinned alpha212 commit
@@ -64,7 +66,7 @@ describe.skipIf(!enabled)('native transcript delivery recovery', () => {
     let unsubscribe: (() => void) | undefined
     let host: TranscriptWindowService | undefined
     try {
-      const requireRuntime = createRequire(path.join(path.dirname(path.dirname(executable)), 'package.json'))
+      const requireRuntime = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
       const plugin = path.join(home, 'delivery-probe.mjs')
       const patchFile = path.join(home, 'delivery.patch.yml')
       await writeFile(

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AlphaLoopbackApiClient } from '../../packages/dsh-adapter/src/versions/alpha/transport.js'
 import { unwrapRpcResultValue } from '../../packages/dsh-adapter/src/versions/rc6/rpc.js'
 import { imageData } from '../../packages/dsh-adapter/test/fixtures/alpha222-contract.js'
-import { canConnect, startManagedRuntime } from './harness.js'
+import { canConnect, startManagedRuntime, runtimePackageRoot } from './harness.js'
 import type { BackendEvent } from '../../packages/domain/src/index.js'
 
 const enabled =
@@ -20,7 +20,10 @@ const enabled =
     '0.2.2-rc.3',
     '0.2.2-rc.4',
     '0.2.2-rc.5',
+    '0.2.3-alpha.1',
+    '0.2.3-alpha.2',
   ].includes(process.env.DSH_LIVE_RUNTIME_VERSION ?? '')
+const batchedControl = process.env.DSH_LIVE_RUNTIME_VERSION !== '0.2.2-alpha.2'
 
 /** Test-only producer: the native store and Session.append own bytes and log authority. */
 function probeSource(moduleUrl: (name: string) => string): string {
@@ -61,7 +64,7 @@ describe.skipIf(!enabled)('native alpha222 tool-result image ownership', () => {
     let transport: AlphaLoopbackApiClient | undefined
     let unsubscribe: (() => void) | undefined
     try {
-      const runtimeRequire = createRequire(path.join(path.dirname(path.dirname(executable)), 'package.json'))
+      const runtimeRequire = createRequire(path.join(runtimePackageRoot(executable), 'package.json'))
       const plugin = path.join(home, 'tool-image-probe.mjs')
       const patchFile = path.join(home, 'tool-image.patch.yml')
       await writeFile(
@@ -92,11 +95,7 @@ describe.skipIf(!enabled)('native alpha222 tool-result image ownership', () => {
       const other = await backend.sessions.create(input)
       expect(other.id).not.toBe(owner.id)
       const events: BackendEvent[] = []
-      if (
-        ['0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5'].includes(
-          process.env.DSH_LIVE_RUNTIME_VERSION ?? '',
-        )
-      ) {
+      if (batchedControl) {
         unsubscribe = backend.events.subscribe((event) => events.push(event))
         backend.events.watchSession?.(owner.id)
         await vi.waitFor(
@@ -126,11 +125,7 @@ describe.skipIf(!enabled)('native alpha222 tool-result image ownership', () => {
         await transport.remoteRequest('toolImageProbe/seed', { request: { sessionId: owner.id } }),
         'tool image fixture',
       )
-      if (
-        ['0.2.2-alpha.3', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5'].includes(
-          process.env.DSH_LIVE_RUNTIME_VERSION ?? '',
-        )
-      )
+      if (batchedControl)
         await vi.waitFor(
           () =>
             expect(

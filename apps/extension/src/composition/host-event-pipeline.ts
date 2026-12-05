@@ -8,10 +8,12 @@ import type {
   DshRuntimeUpdateProgress,
   EditorContextOwner,
   PluginInstallProgressView,
+  SubagentLiveActivity,
 } from '@dsh-vscode/domain'
 import type { BackendService, EditorContextUseCases } from '@dsh-vscode/application'
 import type { FeatureHostEvent, FeatureHostMessage, HostMessage } from '@dsh-vscode/webview-protocol'
 import type { RedactedDiagnostics } from '../backend/diagnostics.js'
+import { SubagentActivityTracker } from '../backend/subagent-activity-tracker.js'
 import type { TemporaryWorkspaceManager } from '../backend/temporary-workspace.js'
 import { sanitizePublicValue } from '../view/public-value.js'
 import { updateContextKeys, updateEditorContextAvailabilityKeys } from '../vscode/context-keys.js'
@@ -19,6 +21,7 @@ import { publicState } from './public-projection.js'
 import { featureContextKinds, type FeatureContextKind } from './editor-files.js'
 import type { TranscriptWindowService } from '../view/transcript-window.js'
 import { BoundedEventQueue, eventPayloadCharacters } from '../view/bounded-event-queue.js'
+import { SIDEBAR_SURFACE_ID } from '../constants.js'
 
 /**
  * High-volume state frames that may wait behind each other. Every other
@@ -61,6 +64,7 @@ function coalesceSlotKey(surfaceScope: string, name: string, payload: unknown): 
     case 'jobs.updated':
     case 'goal.updated':
     case 'subagent.catalog.updated':
+    case 'subagent.activity':
       return JSON.stringify([surfaceScope, name, sessionId])
     case 'session.projection':
       return typeof record.key === 'string' && record.key !== 'userQuestions'
@@ -160,6 +164,8 @@ export interface HostEventPipeline {
   readonly acknowledgeEvents: (surfaceId: string, sequence: number) => void
   readonly forgetSurface: (surfaceId: string) => void
   readonly dispose: () => void
+  readonly markSubagents: (sessionIds: readonly string[]) => void
+  readonly subagentActivitySnapshots: () => readonly SubagentLiveActivity[]
   readonly postFeatureEvent: PostFeatureEvent
   readonly publishAccountSnapshot: (snapshot: AccountLifecycleSnapshot) => void
   readonly publishAccountSessionExpired: () => void
@@ -349,6 +355,15 @@ export function createHostEventPipeline(deps: HostEventPipelineDependencies): Ho
   let eventEpoch = 0
   const surfaceEpochs = new Map<string, object>()
   let eventBackend: DshBackend | undefined
+  const subagentActivity = new SubagentActivityTracker({
+    isSubagent: (sessionId) => {
+      try {
+        return backendService.requireBackend().subagents?.parentOf?.(sessionId) !== undefined
+      } catch {
+        return false
+      }
+    },
+  })
   const broadcastReceipts = new Map<
     string,
     {
@@ -382,6 +397,15 @@ export function createHostEventPipeline(deps: HostEventPipelineDependencies): Ho
           postTo,
           () => ++sequence,
           (surfaceId) => deps.surfaceIds?.().includes(surfaceId) === true,
+          256,
+          512 * 1024,
+          (surfaceId, event, frameSequence) =>
+            diagnostics.log('warn', 'control-ack-stalled', {
+              // Editor surface ids embed the session id; log only the kind.
+              surface: surfaceId === SIDEBAR_SURFACE_ID ? 'sidebar' : 'editor',
+              eventName: event.name,
+              sequence: frameSequence,
+            }),
         )
   const eventPostQueue = new BoundedEventQueue(async (info) => {
     if (info?.priority === false || controlDelivery !== undefined) return
@@ -518,8 +542,32 @@ export function createHostEventPipeline(deps: HostEventPipelineDependencies): Ho
       eventBackend = backend
       eventEpoch++
       controlDelivery?.reset()
+      subagentActivity.reset()
     }
+    const activityUpdate = subagentActivity.observe(event)
+    if (activityUpdate !== undefined) void postEvent('subagent.activity', activityUpdate)
     deps.onEvent?.(event.type, event)
+    // Turn boundaries and settled assistant messages are the facts that drive
+    // both the missing-response and stuck-running symptoms. Log their receipt
+    // so a later silent wedge can be split into "the Host never received it"
+    // versus "the Host received it but delivery stalled".
+    if (
+      event.type === 'turn.started' ||
+      event.type === 'turn.ended' ||
+      event.type === 'session.status' ||
+      event.type === 'message.completed'
+    ) {
+      try {
+        diagnostics.log('info', 'backend-event', {
+          eventName: event.type,
+          ...('turn' in event && typeof event.turn === 'number' ? { turn: event.turn } : {}),
+          ...('step' in event && typeof event.step === 'number' ? { step: event.step } : {}),
+          ...('status' in event && typeof event.status === 'string' ? { status: event.status } : {}),
+        })
+      } catch {
+        // Keep delivering the event if the diagnostics channel fails.
+      }
+    }
     if (deps.transcript.accept(event)) return Promise.resolve(true)
     const targetSurfaces =
       (ACTIVE_SESSION_ONLY_EVENT_NAMES.has(event.type) ||
@@ -579,6 +627,7 @@ export function createHostEventPipeline(deps: HostEventPipelineDependencies): Ho
       eventEpoch++
       eventBackend = undefined
       controlDelivery?.reset()
+      subagentActivity.reset()
       deps.transcript?.dispose()
     }
     void updateContextKeys(vscode.commands, state)
@@ -599,9 +648,17 @@ export function createHostEventPipeline(deps: HostEventPipelineDependencies): Ho
     dispose: () => {
       eventEpoch++
       controlDelivery?.dispose()
+      subagentActivity.reset()
       broadcastReceipts.clear()
       eventPostQueue.dispose()
     },
+    markSubagents: (sessionIds) => {
+      for (const sessionId of sessionIds) {
+        const update = subagentActivity.markSubagent(sessionId)
+        if (update !== undefined) void postEvent('subagent.activity', update)
+      }
+    },
+    subagentActivitySnapshots: () => subagentActivity.snapshots(),
     postFeatureEvent,
     publishAccountSnapshot,
     publishAccountSessionExpired,

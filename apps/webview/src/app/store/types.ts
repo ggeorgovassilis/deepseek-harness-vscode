@@ -67,6 +67,7 @@ import type {
   TaskListScope,
   TaskSummary,
   SubagentCatalog,
+  SubagentLiveActivity,
   SubagentView,
   TodoView,
   UserQuestion,
@@ -144,6 +145,8 @@ export interface SurfaceAssignment {
   readonly kind: 'sidebar' | 'editor'
   /** The session an editor tab is bound to; absent for the side bar. */
   readonly sessionId?: string
+  /** Parent session id when the Host assigned this editor tab to a subagent child. */
+  readonly parentSessionId?: string
 }
 
 export interface AppState extends SessionModelDirectoryState {
@@ -167,6 +170,8 @@ export interface AppState extends SessionModelDirectoryState {
   /** True only when the selected pinned adapter accepts inline subagent images. */
   readonly subagentImagePrompts: boolean
   readonly sessionRestore?: boolean
+  /** False only when the connected adapter cannot export a session ZIP archive. */
+  readonly sessionZipExport?: boolean
   readonly blankSessionReuse?: boolean
   readonly jobControllerAvailable: boolean
   /** Safe compatibility warning for an unknown/fallback DSH runtime. */
@@ -209,6 +214,8 @@ export interface AppState extends SessionModelDirectoryState {
   readonly permissionPresets: readonly string[]
   readonly newSessionPermissionPresets?: readonly string[]
   readonly newSessionPermissionDefault?: string | undefined
+  /** Host choices for the new-session default preset setting; see PermissionPresetCatalog.defaultOptions. */
+  readonly newSessionPermissionDefaultOptions?: readonly string[] | undefined
   readonly commands: readonly DynamicCommand[]
   readonly pluginInventoryRevision: number
   readonly pluginInstallProgress: PluginInstallProgressView | undefined
@@ -234,6 +241,8 @@ export interface AppState extends SessionModelDirectoryState {
   readonly feedbackUnavailable?: boolean
   /** Complete direct-child catalog for the active ordinary or child session. */
   readonly subagents: SubagentCatalog
+  /** Bounded Host-derived live activity headings keyed by child session id. */
+  readonly subagentActivities?: Readonly<Record<string, SubagentLiveActivity>>
   /** Durable address facts retained when a catalog child is opened. */
   readonly activeSubagent: ActiveSubagent | undefined
   readonly queue: readonly QueuedInput[]
@@ -247,6 +256,8 @@ export interface AppState extends SessionModelDirectoryState {
   readonly tasks: readonly TaskSummary[]
   readonly tasksLoading: boolean
   readonly taskScope: TaskListScope
+  /** The task center's "include completed" filter; a list preference kept across sessions. */
+  readonly taskIncludeCompleted: boolean
   readonly tasksComplete: boolean
   readonly tasksOmittedSessions: number
   readonly checkpoints: readonly CheckpointSummary[]
@@ -275,7 +286,9 @@ export interface DshSettingsSnapshot {
 }
 
 export interface AppActions {
-  responseRendered(this: void, sessionId: string, turn: number): Promise<boolean>
+  responseRendered(this: void, sessionId: string, turn: number, focused?: boolean): Promise<boolean>
+  /** Tell the Host whether this chat Webview holds renderer focus. */
+  reportSurfaceFocus(this: void, focused: boolean): Promise<void>
   featureRequest<T>(this: void, request: FeatureRequest): Promise<T>
   subscribeFeature(this: void, listener: (message: FeatureHostEvent) => void): () => void
   loadAccountLifecycle(): Promise<void>
@@ -287,6 +300,8 @@ export interface AppActions {
   acknowledgeAccountBonus(orderId: string): Promise<boolean>
   openAccountPage(page: 'usage' | 'top-up'): Promise<void>
   initialize(): Promise<void>
+  /** Drafts an earlier Webview instance saved; the first call hands them over. */
+  takeSavedDrafts?(): Readonly<Record<string, string>>
   reconnect(): Promise<void>
   readDiagnostics(): Promise<DiagnosticsSnapshot | undefined>
   showDiagnostics(): Promise<void>
@@ -304,6 +319,10 @@ export interface AppActions {
   forgetDirectPromptRequests(ids: readonly string[]): void
   refreshQueue(sessionId: string): Promise<readonly QueuedInput[] | undefined>
   openSubagent(entry: SubagentView, parentAvailable: boolean): Promise<void>
+  /** Open a local subagent child in a dedicated editor tab without leaving the parent chat. */
+  openSubagentInEditor?(entry: SubagentView): Promise<void>
+  /** Interrupt one running subagent child directly (`subagent.interrupt`). */
+  interruptSubagent?(sessionId: string): Promise<void>
   renameSession(sessionId: string, title: string): Promise<void>
   renameWorkspace(workspaceId: string, name: string): Promise<void>
   addWorkspaceFolder(): Promise<void>
@@ -375,9 +394,12 @@ export interface AppActions {
     identity?: QuestionRequestIdentity,
   ): Promise<void>
   cancelQuestion(questionId: string, identity?: QuestionRequestIdentity): Promise<void>
-  pickAttachment(): Promise<PromptAttachment | undefined>
+  /** Native multi-file picker; empty when cancelled. */
+  pickAttachments(): Promise<readonly PromptAttachment[]>
   ingestAttachment(input: IngestedFile): Promise<PromptAttachment | undefined>
   previewAttachment(uri: string): Promise<string | undefined>
+  /** Open a pending text attachment's content in an untitled editor; false when unavailable. */
+  openAttachmentText?(uri: string): Promise<boolean>
   readSessionAttachment(sessionId: string, image: MessageImageReference): Promise<string | undefined>
   releaseAttachments(uris: readonly string[]): Promise<void>
   captureEditorContext(kind: EditorContextKind, workspaceFolderId?: string): Promise<void>
@@ -388,6 +410,7 @@ export interface AppActions {
   getChangeDetail(changeId: string): Promise<ChangeDetail | undefined>
   markChangeReviewed(changeId: string, reviewState: ChangeReviewState): Promise<ChangeSetFile | undefined>
   openChange(changeId: string): Promise<void>
+  openChangeDiff(changeId: string): Promise<void>
   refreshTasks(sessionId?: string, includeCompleted?: boolean, scope?: TaskListScope): Promise<void>
   getTask(taskId: string): Promise<TaskSummary | undefined>
   stopTask(taskId: string, taskRevision: number): Promise<TaskSummary | undefined>
@@ -430,6 +453,10 @@ export interface AppActions {
   readDshSettings(): Promise<DshSettingsSnapshot | undefined>
   openDshSettingsDocument(): Promise<void>
   openKeyboardShortcuts(): Promise<void>
+  openExtensionSettings?(
+    section?: 'all' | 'checkpoints' | 'connection' | 'completionCue' | 'runtime' | 'webUi' | 'editor',
+  ): Promise<void>
+  clearExternalCredentials?(): Promise<void>
   updateDshSetting(path: string, value: unknown, expectedRevision: number): Promise<void>
   unsetDshSetting(path: string, expectedRevision: number): Promise<void>
   mutateDshSettings(
@@ -483,7 +510,7 @@ export interface AppActions {
    * Ask the Host to show a session in the editor area. Used while the side bar
    * is handed off, when opening a session there would target a hidden chat.
    */
-  openSessionInEditor(sessionId: string): Promise<void>
+  openSessionInEditor(sessionId: string, title?: string): Promise<void>
   /** Run the client-owned `/moveto` command; the line never reaches DSH. */
   runMovetoCommand(line: string): Promise<MovetoOutcome>
   setDrawer(drawer: AppState['drawer']): void

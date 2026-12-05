@@ -1,4 +1,5 @@
 import { translate } from '../../i18n.js'
+import { PERMISSION_DEFAULT_SETTING_PATH } from '../ui-preferences.js'
 import type { ProtocolClient } from '../protocol-client.js'
 import { requestId } from './ids.js'
 import { parsePresetRoster } from './agent-config.js'
@@ -7,10 +8,11 @@ import { arraysEqual } from './list-equality.js'
 import { parseCustomProviderCreateResult, parseDiscoveredModels } from './model-catalog.js'
 import { withPresetSelectionEnabled } from './host-message-reducers.js'
 import { object } from './unknown-record.js'
-import type { AppActions, StateSetter } from './types.js'
+import type { AppActions, AppState, StateSetter } from './types.js'
 
 export interface SettingsActionHost {
   readonly client: ProtocolClient
+  readonly getState: () => AppState
   readonly setState: StateSetter
   readonly refreshModelCatalog: () => Promise<void>
   readonly applyBusyEnter: (values: Readonly<Record<string, unknown>>) => void
@@ -24,6 +26,8 @@ export type SettingsActionMethods = Pick<
   | 'readDshSettings'
   | 'openDshSettingsDocument'
   | 'openKeyboardShortcuts'
+  | 'openExtensionSettings'
+  | 'clearExternalCredentials'
   | 'updateDshSetting'
   | 'unsetDshSetting'
   | 'mutateDshSettings'
@@ -63,12 +67,36 @@ export function createSettingsActions(host: SettingsActionHost): SettingsActionM
     openKeyboardShortcuts: async () => {
       await client.request<unknown>({ type: 'settings.openKeyboardShortcuts', requestId: requestId() })
     },
+    openExtensionSettings: async (section) => {
+      await client.request<unknown>({
+        type: 'settings.openExtensionSettings',
+        requestId: requestId(),
+        ...(section === undefined ? {} : { payload: { section } }),
+      })
+    },
+    clearExternalCredentials: async () => {
+      await client.request<unknown>({ type: 'connection.clearCredentials', requestId: requestId() })
+    },
     updateDshSetting: async (path, value, expectedRevision) => {
+      const connectionEpoch = host.getState().connectionEpoch
       await client.request<unknown>({
         type: 'settings.update',
         requestId: requestId(),
         payload: { path, value, expectedRevision },
       })
+      // DSH resolves the catalog default as `permission.defaultPreset ?? inferred`
+      // but publishes no catalog change for it, so the accepted write is the
+      // new-session default from here on.
+      if (path === PERMISSION_DEFAULT_SETTING_PATH && typeof value === 'string')
+        setState((current) =>
+          current.connectionEpoch !== connectionEpoch ||
+          current.newSessionPermissionDefault === value ||
+          !(current.newSessionPermissionDefaultOptions ?? current.newSessionPermissionPresets ?? []).includes(
+            value,
+          )
+            ? current
+            : { ...current, newSessionPermissionDefault: value },
+        )
     },
     unsetDshSetting: async (path, expectedRevision) => {
       await client.request<unknown>({

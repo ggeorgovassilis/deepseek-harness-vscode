@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionSettingsSummary, ModelDescriptor, ModelProvider } from '@dsh-vscode/domain'
 
 import { type DshSettingsSnapshot } from '../../app/store.js'
+import { parseDshUpdateSnapshot } from '../../app/store/host-settings.js'
 import { I18nProvider } from '../../i18n.js'
 import { SettingsDrawer } from './SettingsDrawer.js'
 
@@ -191,6 +192,28 @@ describe('SettingsDrawer', () => {
     vi.unstubAllGlobals()
   })
 
+  it('allows reinstalling the selected global version when its launcher failed verification', async () => {
+    const version = '0.2.2-rc.5'
+    const dshUpdate = parseDshUpdateSnapshot({
+      status: 'ready',
+      globalVersion: version,
+      globalLauncherUnverified: true,
+      latestVersion: version,
+      availableVersions: [version],
+      updateAvailable: false,
+      checkedAt: '2026-11-22T00:00:00.000Z',
+    })!
+    const onInstallDshVersion = vi
+      .fn()
+      .mockResolvedValue({ ...dshUpdate, globalLauncherUnverified: undefined })
+    renderDrawer({ dshUpdate, onInstallDshVersion, onCheckDshUpdates: vi.fn().mockResolvedValue(dshUpdate) })
+    expect(await screen.findByText(/global DSH launcher failed verification/i)).toBeDefined()
+    const install = screen.getByRole<HTMLButtonElement>('button', { name: 'Download and install' })
+    expect(install.disabled).toBe(false)
+    fireEvent.click(install)
+    await waitFor(() => expect(onInstallDshVersion).toHaveBeenCalledWith(version))
+  })
+
   it('does not preselect a connection mode the page cannot represent and blocks Apply until one is chosen', async () => {
     const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
     renderDrawer({
@@ -297,6 +320,58 @@ describe('SettingsDrawer', () => {
     expect(screen.getByText('minimax-cn')).toBeDefined()
     expect(screen.queryByText('amazon-bedrock')).toBeNull()
     expect(screen.getAllByRole('button', { name: 'Edit' })).toHaveLength(2)
+  })
+
+  it('applies nested provider changes at paths relative to their DSH namespace', async () => {
+    const minimax: ModelProvider = {
+      ...baseProvider,
+      id: 'minimax-cn',
+      name: 'MiniMax',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'minimax-cn'],
+      fields: [
+        {
+          key: 'baseURL',
+          label: 'Base URL',
+          secret: false,
+          required: false,
+          value: 'https://example.invalid',
+        },
+      ],
+    }
+    const onMutateDshSettings = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      providers: [minimax],
+      onLoadDshSettings: vi.fn().mockResolvedValue({
+        ...dshSettingsFixture(),
+        values: {
+          'llm-pi-ai': {
+            providers: {
+              'minimax-cn': { baseURL: 'https://example.invalid', models: [{ id: 'MiniMax-M3' }] },
+            },
+          },
+        },
+      }),
+      onMutateDshSettings,
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Models' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Provider base URL' }), { target: { value: '' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Model ID' }), {
+      target: { value: 'MiniMax-M3.1-Flash' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    await waitFor(() => expect(onMutateDshSettings).toHaveBeenCalledOnce())
+    expect(onMutateDshSettings).toHaveBeenCalledWith(
+      'llm-pi-ai',
+      [
+        { op: 'unset', path: ['providers', 'minimax-cn', 'baseURL'] },
+        { op: 'set', path: ['providers', 'minimax-cn', 'models'], value: [{ id: 'MiniMax-M3.1-Flash' }] },
+      ],
+      7,
+    )
   })
 
   it('retries only the credential after a committed custom profile reports a key failure', async () => {

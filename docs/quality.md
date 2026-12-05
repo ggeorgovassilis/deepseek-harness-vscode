@@ -38,7 +38,7 @@ For documentation-only work, the local documentation checks are sufficient. PR C
 | `pnpm test:changed --list`                                    | Preview that selection without running the tests.                                               |
 | `pnpm test:contracts`                                         | Fixed filesystem, style, user-control, schema, route and build contracts.                       |
 | `pnpm test`                                                   | Full default Vitest suite. Stress tests and opt-in live scenarios are excluded or skipped.      |
-| `pnpm check`                                                  | Format, documentation, i18n, lint, typecheck and the default automated suite.                   |
+| `pnpm check`                                                  | Format, documentation, i18n, lint and typecheck in parallel, then the default automated suite.  |
 | `pnpm build`                                                  | Build the companion resources, Webview and extension.                                           |
 | `pnpm test:stress`                                            | Separate serial stress suite, including large history/window and memory probes.                 |
 | `pnpm test:ui-stability`                                      | Selected functional UI suites, then production App/Timeline scenarios in isolated Chromium.     |
@@ -65,6 +65,7 @@ The [daily UI inventory](ui-scenarios.en.md) lists behavior coverage and gaps. T
 
 - Test each new behaviour, regression and failure branch near its implementation. Add a representative cross-layer case when the interaction between layers matters.
 - Use colocated `*.spec.ts`/`*.spec.tsx`; keep independent heavy cases in `*.stress.spec.ts(x)`, or tag heavy cases `stress` in mixed files. The default config excludes both forms; the stress config runs them separately.
+- Test files share workers. Before each file, `apps/webview/src/test/reset-environment.ts` (Webview) and `tests/setup/reset-worker.ts` (packages and Host) reload source modules and restore timers, stubbed globals and environment variables; in jsdom files the Webview reset also empties storage and the document. Restore any other shared state a test changes yourself, such as a global assigned or defined directly (not through `vi.stubGlobal`), a directly assigned `process.env` value, the working directory or a process listener.
 - Use fake time for backoff/debounce logic. Large loads use generated fixtures, never real conversation logs. Do not present virtual-clock latency as measured UI latency or CPU time.
 - Version fixtures identify their exact upstream tag/commit, source file and type. Share version-selection/harness helpers in `packages/dsh-adapter/test/support/`; add only that version's contract differences. Do not accept unknown wire changes by updating snapshots.
 - Dependency-based selection can miss CSS, fixture and path-read dependencies. Register new filesystem-read contracts in `scripts/test-changed.mjs` so affected-test runs include them.
@@ -120,9 +121,11 @@ pnpm build
 DSH_VSCODE_E2E_EXECUTABLE='<path-to-Code-executable>' DSH_VSCODE_E2E_MODE=attach-only node --experimental-transform-types tests/vscode-e2e/run.ts
 ```
 
-The default `attach-only` mode drives a real Extension Host against a controlled loopback fixture. It covers activation, commands and transport. Use managed mode for the real DSH launch path and the manual scenarios below for chat interaction.
+The default `attach-only` mode drives a real Extension Host against a controlled loopback fixture. It covers activation, commands and transport. Each run uses disposable VS Code user data and extension directories. The runner sets machine-scoped options in User settings and checks the effective settings before connecting. Use managed mode for the real DSH launch path and the manual scenarios below for chat interaction.
 
-For native launch paths, set `DSH_VSCODE_E2E_MODE=managed` or `auto`, plus `DSH_VSCODE_E2E_RUNTIME` to the chosen runtime, in the same environment as the command. Both modes create a disposable `DSH_HOME`; the suite checks ownership and that the runtime actually wrote to that home. `auto` also refuses known serving external endpoints before starting, but cannot prove that the OS process-scan source contains no other DSH: use an environment without unrelated instances, and never stop a user's instance to make a test pass.
+For native launch paths, set `DSH_VSCODE_E2E_MODE=managed` or `auto`, plus `DSH_VSCODE_E2E_RUNTIME` to the chosen runtime, in the same environment as the command. The runner puts a launcher for that runtime first on the test process's PATH. Without an override it uses ordinary runtime discovery. Both modes create a disposable `DSH_HOME`. The suite checks ownership and that the runtime wrote to that home. `auto` refuses known serving external endpoints before starting. Run it in an environment without unrelated DSH instances.
+
+To test guided installation, use `DSH_VSCODE_E2E_MODE=managed` and `DSH_VSCODE_E2E_GUIDED_INSTALL=1` with no `DSH_VSCODE_E2E_RUNTIME` override. The runner creates a disposable npm prefix, runs the extension's Install DSH command, verifies the exact RC and exercises connect and reconnect. Use a compatible Node.js and npm on PATH. With a populated npm cache, `npm_config_offline=true` runs the install without registry access.
 
 Optional `DSH_VSCODE_E2E_COMPANION=1` checks supported companion installation/reconnect paths; `DSH_VSCODE_E2E_INVALID_SETTINGS=1` checks activation with invalid settings. Report which mode/options ran. These automated checks do not observe every focus, theme, sidebar or chat behaviour; use the manual checks below for affected interactions. Report an editor update lock or unavailable display as a blocker.
 
