@@ -850,9 +850,9 @@
   "sessions.archivedLoading": "正在读取已归档会话…",
   "sessions.archivedLoadFailed": "无法读取已归档会话。",
   "sessions.archiveFilter": "归档会话筛选方式",
-  "sessions.archiveFilter.hide": "隐藏已归档",
-  "sessions.archiveFilter.all": "全部对话",
-  "sessions.archiveFilter.archived": "仅显示已归档",
+  "sessions.archiveFilter.hide": "活跃",
+  "sessions.archiveFilter.all": "全部",
+  "sessions.archiveFilter.archived": "已归档",
   "sessions.restore": "恢复会话 {title}",
   "sessions.restoreTitle": "恢复会话",
   "sessions.restoreUnavailable": "此 DSH 版本不支持恢复已归档会话。",
@@ -2131,5 +2131,9 @@
   "schedules.error.schedule_execution_pending": "此任务已有排队或运行中的执行，或尚处于投递间隔内。",
   "schedules.create.nativeSending": "正在创建定时任务…",
   "schedules.create.nativeFailed": "任务未创建，请检查填写内容和工作区后重试。",
-  "schedules.error.schedule_target_archived": "此任务无法投递到已归档的会话。"
+  "schedules.error.schedule_target_archived": "此任务无法投递到已归档的会话。",
+  "toolrow.unansweredQuestion.title": "未回答的问题",
+  "toolrow.unansweredQuestion.hint": "可在此查看原问题。如需作答，请让智能体重新提问。",
+  "toolrow.unansweredQuestion.options": "选项",
+  "toolrow.unansweredQuestion.multiSelect": "允许多选。"
 }

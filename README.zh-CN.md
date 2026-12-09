@@ -69,6 +69,8 @@ JaboDSH 接替 `Direwolf.deepseek-harness-client`（DeepSeek Harness Companion f
 2. 如果缺少 DSH，使用引导安装、选择现有可执行文件，或复制视图显示的精确安装命令。引导安装使用最新的已验证 RC，扩展宿主运行 npm 所用的 Node.js 须为 24.9.0 或更高版本。安装器会显示 npm 输出并验证安装后的启动器。
 3. 选择或创建工作区，开始会话并发送任务。
 
+托管 DSH 会接收 VS Code 环境中的默认变量 `DEEPSEEK_API_KEY`。如果供应商使用其他变量，请在启动 VS Code 前将变量名填入 `DSH_VSCODE_FORWARD_ENV`，多个名称用逗号分隔，也可以直接在 DSH 中配置凭据。
+
 输入框为空时，按 ↑ 可调出本对话已发送的上一条提示，↑/↓ 在历史提示之间前后切换；开始编辑后即退出历史浏览。
 
 JaboDSH 的 Chat 视图默认注册在辅助侧边栏（VS Code 默认布局中位于编辑器右侧）。如果你以前移动过视图，VS Code 可能保留已有布局；可在命令面板运行 **JaboDSH: Move View to Secondary Side Bar**，选择 Chat 视图和 **New Secondary Side Bar Entry**，或右键视图标题使用 **Move View**。
@@ -77,7 +79,7 @@ JaboDSH 的 Chat 视图默认注册在辅助侧边栏（VS Code 默认布局中�
 
 标题栏的 **Open Web UI** 默认使用 VS Code 内置浏览器。若要使用系统浏览器，在 VS Code 设置中将 `dsh.webUi.browser` 改为 `external`。
 
-DSH 进程重启后，尚未回答的阻塞式问题会在历史中显示为中断的工具调用。若需要在重启后继续回答，可在 DSH 预设中[启用计时提问](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/interaction/tool-ask-user/README.zh.md#use-this-package)。重新打开会话即可回答 DSH 报告为可继续的问题。
+DSH 进程重启后，尚未回答的阻塞式问题以只读卡片的形式留在会话中，显示问题及其选项。该调用在 DSH 中没有记录回答，因此卡片不提供作答控件：可继续对话，或让智能体重新提问。若需要在重启后直接作答，可在 DSH 预设中[启用计时提问](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.3/packages/interaction/tool-ask-user/README.zh.md#use-this-package)。重新打开会话即可回答 DSH 报告为可继续的问题。
 
 在**用户**或**工作区**设置中将 `dsh.completionCue` 设为 `notification`（通知）或 `bell`（短提示音），可在聊天未获得焦点（例如 VS Code 窗口失去焦点）时，于实时回复成功结束并渲染后，或代理请求输入（提问、审批）时提醒；默认 `off`（关闭）。`notification` 在 Linux（通过 libnotify 的 `notify-send`）和 macOS 上使用桌面通知服务，缺少可用通知器时回退到 VS Code 窗口内通知；Windows 和远程工作区使用窗口内通知。`bell` 会在聊天中播放短提示音。将 `dsh.completionCueWhenFocused` 设为 `true` 后，即使正在查看回复也会提醒；运行 **JaboDSH: Test Completion Cue** 可检查当前模式；若没有声音，先在聊天中点击一次再运行。实际投递受编辑器、浏览器及音频设置影响。
 
