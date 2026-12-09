@@ -49,6 +49,8 @@ interface AppSettingsDrawerProps {
     | 'accountProfileDetails'
     | 'accountProfileLoading'
     | 'accountProfileRequestFailed'
+    | 'newSessionPermissionDefault'
+    | 'newSessionPermissionDefaultOptions'
   >
   readonly store: AppStore
   readonly themePreference: ThemePreference
@@ -152,6 +154,14 @@ export function AppSettingsDrawer({
       onLoadDshSettings={readDshSettingsForUi}
       onOpenDshSettingsDocument={() => store.openDshSettingsDocument()}
       onOpenKeyboardShortcuts={() => store.openKeyboardShortcuts()}
+      {...(store.openExtensionSettings === undefined
+        ? {}
+        : { onOpenExtensionSettings: () => store.openExtensionSettings?.('all') ?? Promise.resolve() })}
+      {...(store.clearExternalCredentials === undefined
+        ? {}
+        : {
+            onClearExternalCredentials: () => store.clearExternalCredentials?.() ?? Promise.resolve(),
+          })}
       onUpdateDshSetting={updateDshSettingFromDrawer}
       onUnsetDshSetting={unsetDshSettingFromDrawer}
       onMutateDshSettings={mutateDshSettingsFromDrawer}
@@ -209,6 +219,8 @@ export function AppSettingsDrawer({
       accountProfileDetails={state.accountProfileDetails}
       accountProfileLoading={state.accountProfileLoading}
       accountProfileRequestFailed={state.accountProfileRequestFailed}
+      permissionDefaultOptions={state.newSessionPermissionDefaultOptions}
+      permissionDefaultPreset={state.newSessionPermissionDefault}
       onLoadAccountLifecycle={() => store.loadAccountLifecycle()}
       onStartAccountSignIn={() => store.startAccountSignIn()}
       onCancelAccountSignIn={(attemptId) => store.cancelAccountSignIn(attemptId)}

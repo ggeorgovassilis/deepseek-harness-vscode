@@ -11,6 +11,7 @@ import {
   type ReactElement,
 } from 'react'
 import type { TimelineNode } from '@dsh-vscode/timeline'
+import type { TurnTerminalReason } from './timeline-shared.js'
 import type { MessageFeedbackItem, MessageFeedbackRating, MessageImageReference } from '@dsh-vscode/domain'
 import {
   DEFAULT_ESTIMATED_ITEM_SIZE,
@@ -24,7 +25,12 @@ import {
 import { Icon } from '../../ui/Icon.js'
 import { compactActivity } from './compact-activity.js'
 import { useI18n } from '../../i18n.js'
-import type { PerformanceUsageMode, TranscriptViewMode } from '../../app/ui-preferences.js'
+import {
+  DEFAULT_COLLAPSE_TIMING,
+  type CollapseTiming,
+  type PerformanceUsageMode,
+  type TranscriptViewMode,
+} from '../../app/ui-preferences.js'
 import {
   createDisplayNodeProjector,
   createDisplayNodeTextSizeProjector,
@@ -45,6 +51,7 @@ import { TimelineRow } from './TimelineRow.js'
 import { ToolLinkErrorDialog } from './ToolLinkErrorDialog.js'
 import {
   createFocusedTimelineProjector,
+  focusedTimelineTail,
   presentedSourceNodeIds,
   type PresentedTimelineNode,
 } from './focused-timeline-projection.js'
@@ -69,6 +76,8 @@ export interface TimelineProps {
   /** Conversation chrome owns this preference when the Timeline is embedded in App. */
   readonly showDshEvents?: boolean
   readonly transcriptView?: TranscriptViewMode
+  /** DSH `ui-chat.collapseTiming`; completion folds a finished focused turn at once. */
+  readonly collapseTiming?: CollapseTiming
   readonly performanceUsage?: PerformanceUsageMode
   readonly codingToolsEnabled?: boolean
   /** Authoritative session-level running bit from the host status stream. */
@@ -93,6 +102,10 @@ export interface TimelineProps {
   readonly contentVersions?: Readonly<Record<string, string>>
   readonly loadFullNode?: (nodeId: string, signal?: AbortSignal) => Promise<TimelineNode>
   readonly loadFullContent?: (nodeId: string) => Promise<string>
+  /** Put an earlier user prompt back into the composer for editing. */
+  readonly onEditPrompt?: (text: string) => void
+  /** Retry or continue the latest failed/interrupted turn. */
+  readonly onRetryTurn?: (reason: TurnTerminalReason) => void
   /** Receipt after the settled turn's current full bodies have committed. */
   readonly onResponseRendered?: (sessionId: string, turn: number, focused?: boolean) => Promise<boolean>
   /** Whether an older DSH history window is available. */
@@ -214,6 +227,7 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
   >(undefined)
   const showDshEvents = props.showDshEvents ?? false
   const transcriptView = props.transcriptView ?? 'standard'
+  const collapseTiming = props.collapseTiming ?? DEFAULT_COLLAPSE_TIMING
   const performanceUsage = props.performanceUsage ?? 'detailed'
   const codingToolsEnabled = props.codingToolsEnabled ?? true
   // The reducer keeps authoritative assistant step ids so separate visible
@@ -320,6 +334,20 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
   const stableOnFeedbackSubmit = useStableOptionalCallback(props.onFeedbackSubmit)
   const stableOnFeedbackPrepare = useStableOptionalCallback(props.onFeedbackPrepare)
   const stableLoadFullContent = useStableOptionalCallback(props.loadFullContent)
+  const hasEditPrompt = props.onEditPrompt !== undefined
+  const hasRetryTurn = props.onRetryTurn !== undefined
+  const stableOnEditPrompt = useStableOptionalCallback(props.onEditPrompt)
+  const stableOnRetryTurn = useStableOptionalCallback(props.onRetryTurn)
+  // Only the latest turn ending, with no prompt after it, offers retry/continue.
+  let retryTurnNodeId: string | undefined
+  for (let index = props.nodes.length - 1; index >= 0; index--) {
+    const node = props.nodes[index]!
+    if (node.kind === 'user-message') break
+    if (node.kind === 'turn-terminal') {
+      retryTurnNodeId = node.id
+      break
+    }
+  }
   const truncatedNodeIds = useMemo(() => new Set(props.omittedNodeIds), [props.omittedNodeIds])
   const [openLinkError, setOpenLinkError] = useState<{ readonly href: string; readonly message: string }>()
   const [openLinkBusy, setOpenLinkBusy] = useState(false)
@@ -382,6 +410,17 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
     if (control !== null) openLinkTriggerRef.current = control
   }
   const latestNode = displayNodes[displayNodes.length - 1]
+  const { latestTurn, latestTurnHasNewInput, liveFocusedRow } =
+    conversationLayout === 'focused'
+      ? focusedTimelineTail(displayNodes, running)
+      : { latestTurn: undefined, latestTurnHasNewInput: false, liveFocusedRow: undefined }
+  const liveFocusedRowId = liveFocusedRow?.id
+  const liveFocusedProcessId = liveFocusedRow?.processId ?? liveFocusedRowId
+  // Virtual rows come and go as the reader scrolls. Remember the process here
+  // so next-input folding follows the session rather than row mount lifetime.
+  const [watchedFocusedProcessId, setWatchedFocusedProcessId] = useState<string>()
+  if (liveFocusedProcessId !== undefined && liveFocusedProcessId !== watchedFocusedProcessId)
+    setWatchedFocusedProcessId(liveFocusedProcessId)
   const latestSignature =
     latestNode?.kind === 'focused-turn'
       ? `${latestNode.id}:${latestNode.foldable}:${latestNode.nodes.map(nodeSignatureProjector).join('|')}`
@@ -901,11 +940,19 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
       feedbackUnavailable: props.feedbackUnavailable,
       transcriptView,
       performanceUsage,
+      collapseTiming,
+      latestTurn,
+      latestTurnHasNewInput,
+      liveFocusedRowId,
+      watchedFocusedProcessId,
       onFeedback: hasFeedback ? stableOnFeedback : undefined,
       onFeedbackSubmit: props.onFeedbackSubmit === undefined ? undefined : stableOnFeedbackSubmit,
       onFeedbackPrepare: props.onFeedbackPrepare === undefined ? undefined : stableOnFeedbackPrepare,
       truncatedNodeIds,
       loadFullContent: props.loadFullContent === undefined ? undefined : stableLoadFullContent,
+      onEditPrompt: hasEditPrompt ? stableOnEditPrompt : undefined,
+      onRetryTurn: !hasRetryTurn || running ? undefined : stableOnRetryTurn,
+      retryTurnNodeId,
       requestOpenLink,
       t,
     }),
@@ -926,6 +973,12 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
       props.feedbackUnavailable,
       performanceUsage,
       props.loadFullContent,
+      hasEditPrompt,
+      hasRetryTurn,
+      running,
+      retryTurnNodeId,
+      stableOnEditPrompt,
+      stableOnRetryTurn,
       props.onFeedbackSubmit,
       props.onFeedbackPrepare,
       requestOpenLink,
@@ -938,6 +991,11 @@ const SessionTimeline = memo(function SessionTimeline(props: TimelineProps): Rea
       stableOnOpenSession,
       stableOnShowInFolder,
       transcriptView,
+      collapseTiming,
+      latestTurn,
+      latestTurnHasNewInput,
+      liveFocusedRowId,
+      watchedFocusedProcessId,
       t,
       truncatedNodeIds,
       userTextFacts,

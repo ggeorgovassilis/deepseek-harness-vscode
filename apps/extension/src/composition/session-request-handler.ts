@@ -8,6 +8,7 @@ import { requireCatalogOwnedSession } from './session-scope.js'
 import type { RequestGatewayDependencies } from './request-gateway-dependencies.js'
 import type { TranscriptWindowService } from '../view/transcript-window.js'
 import { unsupportedRequest } from './request-routing.js'
+import { exportFileBaseName } from './export-file-name.js'
 
 type SessionRequest = Extract<WebviewRequest, { type: `session.${string}` }>
 type SessionDependencies = Pick<
@@ -41,7 +42,11 @@ export function isSessionRequest(request: WebviewRequest): request is SessionReq
 
 export function createSessionRequestHandler(
   deps: SessionDependencies,
-): (request: SessionRequest, signal: AbortSignal) => Promise<unknown> {
+): (
+  request: SessionRequest,
+  signal: AbortSignal,
+  assertOpenCurrent: (sessionId: string) => void,
+) => Promise<unknown> {
   const {
     backendService,
     workspaceUseCases,
@@ -73,7 +78,7 @@ export function createSessionRequestHandler(
     const folderId = workspaceFolderIdForSession(session)
     return folderId === undefined ? session : { ...session, workspaceFolderId: folderId }
   }
-  return async (request: SessionRequest, signal: AbortSignal): Promise<unknown> => {
+  return async (request, signal, assertOpenCurrent): Promise<unknown> => {
     if (request.type === 'session.move') {
       await requireCurrentWorkspaceId(request.payload.workspaceId, signal)
       await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
@@ -102,16 +107,16 @@ export function createSessionRequestHandler(
     }
 
     if (request.type === 'session.open') {
-      const generation = deps.transcript.begin(request.payload.sessionId)
+      const { sessionId } = request.payload
+      assertOpenCurrent(sessionId)
+      const generation = deps.transcript.begin(sessionId)
       try {
-        let detail = await requireCurrentWorkspaceSession(request.payload.sessionId, signal, {
-          refresh: 'open',
-        })
+        let detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
+        assertOpenCurrent(sessionId)
         for (let retry = 0; retry < 3 && deps.transcript.needsRefresh(generation); retry++) {
           deps.transcript.restart(generation)
-          detail = await requireCurrentWorkspaceSession(request.payload.sessionId, signal, {
-            refresh: 'open',
-          })
+          detail = await requireCurrentWorkspaceSession(sessionId, signal, { refresh: 'open' })
+          assertOpenCurrent(sessionId)
         }
         const transcript = deps.transcript.install(detail, generation)
         return publicValue(
@@ -356,8 +361,24 @@ export function createSessionRequestHandler(
     }
 
     if (request.type === 'session.export') {
-      await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
-      const uri = await vscode.window.showSaveDialog({ saveLabel: 'Export DSH session' })
+      const session = await requireCurrentWorkspaceSession(request.payload.sessionId, signal)
+      const extension =
+        request.payload.format === 'markdown' ? 'md' : request.payload.format === 'zip' ? 'zip' : 'json'
+      const filterLabel =
+        request.payload.format === 'markdown'
+          ? 'Markdown'
+          : request.payload.format === 'zip'
+            ? 'ZIP Archive'
+            : 'JSON'
+      const baseName = exportFileBaseName(session.title)
+      const folderUri = currentWorkspaceFolders()[0]?.uri
+      const defaultUri =
+        folderUri === undefined ? undefined : vscode.Uri.joinPath(folderUri, `${baseName}.${extension}`)
+      const uri = await vscode.window.showSaveDialog({
+        saveLabel: 'Export DSH session',
+        filters: { [filterLabel]: [extension] },
+        ...(defaultUri === undefined ? {} : { defaultUri }),
+      })
       if (uri === undefined) return { cancelled: true }
       const destinationExists = await pathExists(uri.fsPath)
       if (destinationExists) {
@@ -368,7 +389,22 @@ export function createSessionRequestHandler(
         )
         if (choice !== 'Overwrite') return { cancelled: true }
       }
-      return exportUseCases.exportSession(request.payload, uri.fsPath, signal, destinationExists)
+      const exported = await exportUseCases.exportSession(
+        request.payload,
+        uri.fsPath,
+        signal,
+        destinationExists,
+      )
+      const actionLabel = request.payload.format === 'zip' ? 'Reveal File' : 'Open File'
+      void vscode.window.showInformationMessage('DSH session exported.', actionLabel).then((picked) => {
+        if (picked !== actionLabel) return
+        if (request.payload.format === 'zip') void vscode.commands.executeCommand('revealFileInOS', uri)
+        else
+          void vscode.workspace
+            .openTextDocument(uri)
+            .then((document) => vscode.window.showTextDocument(document, { preview: true }))
+      })
+      return exported
     }
     return unsupportedRequest(request)
   }

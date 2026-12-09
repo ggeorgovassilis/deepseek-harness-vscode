@@ -7,7 +7,7 @@ import type {
   TokenUsage,
 } from '@dsh-vscode/domain'
 import type { ToolTimelineNode } from './ToolCallCollection.js'
-import type { PerformanceUsageMode, TranscriptViewMode } from '../../app/ui-preferences.js'
+import type { CollapseTiming, PerformanceUsageMode, TranscriptViewMode } from '../../app/ui-preferences.js'
 import type { Translate } from '../../i18n.js'
 
 export type FeedbackSubmit = (
@@ -22,6 +22,7 @@ export type FeedbackPrepare = (
 ) => Promise<MessageFeedbackItem | undefined> | MessageFeedbackItem | undefined
 
 export type DshEventNode = Extract<TimelineNode, { readonly kind: 'event' }>
+export type TurnTerminalReason = Extract<TimelineNode, { readonly kind: 'turn-terminal' }>['reason']
 
 export interface DshEventGroupNode {
   readonly kind: 'event-group'
@@ -112,12 +113,24 @@ export interface TimelineNodeRenderContext {
   readonly feedback: Readonly<Record<string, MessageFeedbackItem>> | undefined
   readonly feedbackUnavailable: boolean | undefined
   readonly transcriptView: TranscriptViewMode
+  /** When a finished focused turn folds; see DSH `ui-chat.collapseTiming`. */
+  readonly collapseTiming?: CollapseTiming
+  /** Highest turn number on screen; a next-input fold waits until a newer turn exists. */
+  readonly latestTurn?: number | undefined
+  readonly latestTurnHasNewInput?: boolean
+  readonly liveFocusedRowId?: string | undefined
+  readonly watchedFocusedProcessId?: string | undefined
   readonly performanceUsage: PerformanceUsageMode
   readonly onFeedback: ((messageId: string, rating: MessageFeedbackRating) => void) | undefined
   readonly onFeedbackSubmit: FeedbackSubmit | undefined
   readonly onFeedbackPrepare: FeedbackPrepare | undefined
   readonly truncatedNodeIds: ReadonlySet<string>
   readonly loadFullContent: ((nodeId: string) => Promise<string>) | undefined
+  readonly producedFiles?: readonly string[]
+  readonly onEditPrompt?: ((text: string) => void) | undefined
+  readonly onRetryTurn?: ((reason: TurnTerminalReason) => void) | undefined
+  /** The one turn ending that may offer retry/continue: the latest, with no prompt after it. */
+  readonly retryTurnNodeId?: string | undefined
   readonly t: Translate
 }
 
