@@ -239,7 +239,96 @@ describe('SettingsDrawer', () => {
     fireEvent.click(automatic)
     expect(screen.getByRole('button', { name: 'Apply and reconnect' })).toHaveProperty('disabled', false)
     fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
-    await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith('auto', undefined))
+    await waitFor(() => expect(onConfigureConnection).toHaveBeenCalledWith({ mode: 'auto' }))
+  })
+
+  it('shows the configured external address by default and applies it without retyping', async () => {
+    const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'custom', configuredEndpoint: 'https://dsh.example:443' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    const address = screen.getByRole<HTMLInputElement>('textbox', { name: 'DSH service address' })
+    expect(address.value).toBe('https://dsh.example:443')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    await waitFor(() =>
+      expect(onConfigureConnection).toHaveBeenCalledWith({
+        mode: 'custom',
+        endpoint: 'https://dsh.example:443',
+        runtimeVersion: '',
+      }),
+    )
+  })
+
+  it('prefills the saved protocol version, rejects ranges and clears it for detection', async () => {
+    const onConfigureConnection = vi.fn().mockResolvedValue(undefined)
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: {
+          mode: 'custom',
+          configuredEndpoint: 'https://dsh.example:443',
+          runtimeVersion: '0.2.3-alpha.4',
+        },
+      }),
+    })
+
+    const version = await screen.findByRole<HTMLInputElement>('textbox', { name: 'DSH protocol version' })
+    const apply = screen.getByRole('button', { name: 'Apply and reconnect' })
+    expect(version.value).toBe('0.2.3-alpha.4')
+    fireEvent.change(version, { target: { value: '^0.2.3' } })
+    fireEvent.click(apply)
+    expect((await screen.findByRole('alert')).textContent).toContain('Enter an exact DSH version')
+    expect(onConfigureConnection).not.toHaveBeenCalled()
+
+    fireEvent.change(version, { target: { value: '' } })
+    fireEvent.click(apply)
+    await waitFor(() =>
+      expect(onConfigureConnection).toHaveBeenCalledWith({
+        mode: 'custom',
+        endpoint: 'https://dsh.example:443',
+        runtimeVersion: '',
+      }),
+    )
+  })
+
+  it('prefills the configured address when switching to custom mode', async () => {
+    renderDrawer({
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'auto', configuredEndpoint: 'https://dsh.example:443' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    expect(screen.getByRole('radio', { name: /Automatic/ })).toHaveProperty('checked', true)
+    fireEvent.click(screen.getByRole('radio', { name: /Custom connection/ }))
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'DSH service address' }).value).toBe(
+      'https://dsh.example:443',
+    )
+  })
+
+  it('requires an address before applying custom mode when none is configured', async () => {
+    const onConfigureConnection = vi.fn()
+    renderDrawer({
+      onConfigureConnection,
+      onLoadSettings: vi.fn().mockResolvedValue({
+        ...settingsFixture(),
+        connection: { mode: 'auto' },
+      }),
+    })
+
+    await screen.findByRole('heading', { name: 'DSH connection' })
+    fireEvent.click(screen.getByRole('radio', { name: /Custom connection/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and reconnect' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Enter a DSH service address first.')
+    expect(onConfigureConnection).not.toHaveBeenCalled()
   })
 
   it('shows the configured external address by default and applies it without retyping', async () => {
