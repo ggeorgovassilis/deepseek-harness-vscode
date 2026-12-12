@@ -190,6 +190,27 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     const sessionId = stringValue(value.sessionId, 'session.history sessionId')
     const address = sessionAddress(sessionId)
     const historyWindow = historyWindowOptions(value)
+    if (options.sessionPassiveReads === true && (value.beforeSeq !== undefined || value.rowsOnly === true)) {
+      // The exclusive beforeSeq already bounds older rows. A passive page may
+      // use the observed log end when no fixed cut is supplied.
+      const page = recordOrUndefined(
+        await unary(
+          'session/page',
+          {
+            request: {
+              address,
+              ...historyWindow,
+              ...(value.beforeSeq === undefined ? {} : { beforeSeq: value.beforeSeq }),
+            },
+          },
+          signal,
+        ),
+      )
+      const cursor = page?.cursor
+      if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor) || cursor < -1)
+        throw malformedResponse('session/page cursor')
+      return historyResponse(page, sessionId)
+    }
     const snapshot = await followSnapshot({ address, ...historyWindow }, signal)
     if (value.beforeSeq !== undefined) {
       const page = await unary(
@@ -363,10 +384,11 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     signal?: AbortSignal,
   ): Promise<LegacyResponse> {
     const sessionId = stringValue(value.sessionId, 'session.models sessionId')
-    const response = await post('session/modelCatalog', { args: {} }, signal)
+    const endpoint = options.hostRemotes?.modelCatalog ?? 'session/modelCatalog'
+    const response = await post(endpoint, { args: {} }, signal)
     if (!response.result.ok) return response
     const catalog = response.result.value
-    if (!validAlphaModelCatalog(catalog)) throw malformedResponse('session/modelCatalog')
+    if (!validAlphaModelCatalog(catalog)) throw malformedResponse(endpoint)
     // The catalog names the deployment default and every routable provider; it
     // deliberately does not name which of them *this* session uses, because a
     // request's route is durable session state. Read that projection instead of
@@ -401,8 +423,13 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
     fallback: AlphaCatalogSelection,
     signal?: AbortSignal,
   ): Promise<AlphaCatalogSelection> {
-    const snapshot = await followSnapshot({ address: sessionAddress(sessionId) }, signal)
-    const projections = recordOrUndefined(snapshot.projections)
+    const address = sessionAddress(sessionId)
+    const passive = options.sessionPassiveReads === true
+    const projected =
+      passive && address.kind === 'session' ? await readSessionProjections(sessionId, signal) : undefined
+    const projections =
+      projected ??
+      (await followSnapshot({ address, ...(passive ? { maxMessages: 1 } : {}) }, signal)).projections
     const projectionValues = recordOrUndefined(projections?.values)
     if (
       options.requireModelSelectionProjection === true &&
@@ -416,6 +443,20 @@ export function createAlphaLegacyRpc(dependencies: AlphaLegacyRpcDependencies): 
       model: selected.modelId,
       ...(selected.reasoningLevel === undefined ? {} : { reasoningEffort: selected.reasoningLevel }),
     }
+  }
+
+  async function readSessionProjections(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined> {
+    const response = await unary('session/projections', { request: { sessionId } }, signal)
+    const value = recordOrUndefined(response)
+    // A missing session or pre-migration hint needs the authoritative follow path.
+    if (response === null || value?.kind === 'migration-required') return undefined
+    const baseline = { asOfSeq: value?.asOfSeq, values: value?.values }
+    if (value?.kind !== 'sequenced' || !validAlpha171ProjectionBaseline(baseline))
+      throw malformedResponse('session projections')
+    return baseline
   }
 
   async function providers(signal?: AbortSignal): Promise<LegacyResponse> {
