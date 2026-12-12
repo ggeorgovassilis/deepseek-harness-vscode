@@ -1,10 +1,13 @@
-import type {
-  BackendCandidate,
-  BackendCapabilities,
-  BackendEndpoint,
-  ConnectedBackend,
-  DshBackend,
+import {
+  isDshPackageVersion,
+  type BackendCandidate,
+  type BackendCapabilities,
+  type BackendEndpoint,
+  type ConnectedBackend,
+  type DshBackend,
 } from '@dsh-vscode/domain'
+
+export { isDshPackageVersion } from '@dsh-vscode/domain'
 
 export const SUPPORTED_DSH_VERSIONS = [
   // Published 0.0.1 history. rc.1/rc.2 use the pre-Remote command API;
@@ -77,15 +80,16 @@ export const SUPPORTED_DSH_VERSIONS = [
   '0.2.3-alpha.1',
   '0.2.3-alpha.2',
   '0.2.3-alpha.3',
+  '0.2.3-alpha.4',
 ] as const
 
 export const SUPPORTED_DSH_RANGE =
-  '0.0.1-rc.1/.2/.5; 0.1.0-rc.2/.3/.6/.7/.8; 0.1.1-rc.1/.2; 0.1.2-rc.1; 0.1.2-alpha.1-.5; 0.1.3-alpha.1/.2; 0.1.5-alpha.1/.2/rc.1/.2/.3; 0.1.6-alpha.1/.2; 0.1.7-alpha.1/.2/rc.1/.2; 0.2.0-rc.1/.2; 0.2.1-alpha.1-.5/rc.1/.2/.3/.4/.5; 0.2.2-alpha.2/.3/rc.1/.2/.3/.4/.5; 0.2.3-alpha.1/.2/.3' as const
+  '0.0.1-rc.1/.2/.5; 0.1.0-rc.2/.3/.6/.7/.8; 0.1.1-rc.1/.2; 0.1.2-rc.1; 0.1.2-alpha.1-.5; 0.1.3-alpha.1/.2; 0.1.5-alpha.1/.2/rc.1/.2/.3; 0.1.6-alpha.1/.2; 0.1.7-alpha.1/.2/rc.1/.2; 0.2.0-rc.1/.2; 0.2.1-alpha.1-.5/rc.1/.2/.3/.4/.5; 0.2.2-alpha.2/.3/rc.1/.2/.3/.4/.5; 0.2.3-alpha.1/.2/.3/.4' as const
 
 export const DSH_PACKAGE_NAME = '@deepseek-ai/dsh' as const
 
 /** Newest exact DSH package published upstream; not automatically the installer default. */
-export const LATEST_PUBLISHED_DSH_VERSION = '0.2.3-alpha.3' as const
+export const LATEST_PUBLISHED_DSH_VERSION = '0.2.3-alpha.4' as const
 
 export const LATEST_SUPPORTED_DSH_VERSION = LATEST_PUBLISHED_DSH_VERSION
 
@@ -102,13 +106,6 @@ export const LATEST_COMPATIBILITY_FALLBACK_DSH_VERSION = '0.1.2-alpha.5' as cons
 
 export function isKnownDshVersion(version: string): boolean {
   return (SUPPORTED_DSH_VERSIONS as readonly string[]).includes(version)
-}
-
-const DSH_PACKAGE_VERSION_PATTERN =
-  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u
-
-export function isDshPackageVersion(value: string): boolean {
-  return DSH_PACKAGE_VERSION_PATTERN.test(value)
 }
 
 /** A SemVer-looking fragment inside a non-SemVer label is not exact identity evidence. */
@@ -156,6 +153,8 @@ export interface DshTransport {
   readonly promptRequestIdentity?: boolean
   /** Exact alpha/rc session-controller profile supports turn-aligned history pages. */
   readonly sessionHistoryTurnWindow?: boolean
+  /** An audited Session Controller supports passive history and projection reads. */
+  readonly sessionPassiveReads?: boolean
   request<TResponse>(method: string, params: unknown, signal?: AbortSignal): Promise<TResponse>
   /**
    * Call a pinned Typert Remote endpoint. The Loopback implementation

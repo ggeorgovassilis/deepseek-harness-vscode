@@ -1,6 +1,13 @@
 import type { AgentConfiguration, PermissionPreset } from './models.js'
 import type { ConnectionMode } from './runtime.js'
 
+export interface ConnectionConfigurationInput {
+  readonly mode: 'auto' | 'custom'
+  readonly endpoint?: string | undefined
+  /** Custom mode only. Empty selects detection; omitted preserves the saved value. */
+  readonly runtimeVersion?: string | undefined
+}
+
 export interface ConnectionSettings {
   readonly mode: ConnectionMode
   readonly serverUrl?: string
@@ -38,14 +45,20 @@ export interface ExtensionSettings {
   readonly defaultAgent: AgentConfiguration
 }
 
-/** Browser-safe allowlist of extension configuration facts. Host addresses,
- * ports, executable paths, and every credential stay in the Extension Host. */
+/** Browser-safe allowlist of extension configuration facts. Discovered or
+ * managed endpoints, ports, executable paths, launch URLs and every credential
+ * stay in the Extension Host. The connection setting returns its own
+ * user-configured external origin so the panel can show it. */
 export interface ExtensionSettingsSummary {
   /** The installed VS Code extension version, sourced from its manifest. */
   readonly extensionVersion: string
-  readonly connection: Pick<ConnectionSettings, 'mode'> & {
-    /** The endpoint is deliberately not returned to the Webview. */
-    readonly customEndpointConfigured: boolean
+  readonly connection: Pick<ConnectionSettings, 'mode' | 'runtimeVersion'> & {
+    /**
+     * The user-configured external origin, normalized to an HTTP(S) origin.
+     * It carries no path, query, credentials or launch token, and is never a
+     * discovered or managed endpoint. Absent when no address is configured.
+     */
+    readonly configuredEndpoint?: string
   }
   readonly runtime: {
     readonly customExecutableConfigured: boolean
