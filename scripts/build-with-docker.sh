@@ -23,6 +23,10 @@
 #     inspectable by re-entering the image (see --shell). A one-time root
 #     container chowns those volumes (it mounts no source and no host paths).
 #   - The VSIX is written into the host's artifacts/ directory (a bind mount).
+#   - Each build stamps the extension manifest version in the ephemeral /work
+#     copy with a UTC timestamp as SemVer build metadata (for example
+#     0.5.1+20261219T153301Z), so the installed build is identifiable in VS
+#     Code and by the extension itself. The host manifest is not modified.
 #
 # Modes:
 #   build-with-docker.sh                build + package + install into VS Code
@@ -124,6 +128,22 @@ build_steps() {
   # pin it to the named volume so it stays container-local and inspectable
   # instead of polluting the bind-mounted source tree.
   pnpm install --frozen-lockfile --store-dir /pnpm-store
+  # Stamp the packaged version after the frozen-lockfile install so the
+  # lockfile is not affected. Only the ephemeral /work copy changes.
+  local stamp
+  stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  DSH_BUILD_STAMP="$stamp" node -e '
+const fs = require("node:fs");
+const manifestPath = "/work/apps/extension/package.json";
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+const match = /^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?$/.exec(manifest.version);
+if (!match) throw new Error("unexpected extension version: " + manifest.version);
+const stamp = process.env.DSH_BUILD_STAMP;
+if (!stamp) throw new Error("missing DSH_BUILD_STAMP");
+manifest.version = match[1] + "+" + stamp;
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+console.log("Extension version: " + manifest.version);
+'
   pnpm package:vsix
 }
 
@@ -161,22 +181,39 @@ case "$MODE" in
     ;;
 esac
 
-# Locate the VS Code `code` CLI. A `.deb`/`.tar.gz` install does not always put
-# `code` on PATH (unlike the snap, which adds /snap/bin). Check PATH first, then
-# well-known install locations, then the portable/tarball layout. Override with
+# Locate the VS Code `code` CLI. Prefer the portable install's CLI at
+# `~/apps/vscode/current/bin/code` when present, then PATH, then well-known
+# install locations, then other portable/tarball layouts. Override with
 # DSH_CODE_CLI to point at any other location.
+resolve_code_cli() {
+  local c="$1"
+  # A portable/tarball install can put the app root on PATH, so `code`
+  # resolves to the Electron binary (<root>/code) instead of the CLI wrapper
+  # (<root>/bin/code). The binary ignores --install-extension and opens a
+  # window. Prefer the sibling CLI when it exists.
+  if [ -x "$(dirname "$c")/bin/code" ] && [ "$(dirname "$c")/bin/code" != "$c" ]; then
+    printf '%s\n' "$(dirname "$c")/bin/code"
+  else
+    printf '%s\n' "$c"
+  fi
+}
+
 find_code_cli() {
   local c
   if [ -n "${DSH_CODE_CLI:-}" ]; then
     if [ -x "$DSH_CODE_CLI" ]; then
-      printf '%s\n' "$DSH_CODE_CLI"
+      resolve_code_cli "$DSH_CODE_CLI"
       return 0
     fi
     echo "error: DSH_CODE_CLI='$DSH_CODE_CLI' is not an executable file" >&2
     return 1
   fi
+  if [ -x "$HOME/apps/vscode/current/bin/code" ]; then
+    printf '%s\n' "$HOME/apps/vscode/current/bin/code"
+    return 0
+  fi
   if c="$(command -v code 2>/dev/null)"; then
-    printf '%s\n' "$c"
+    resolve_code_cli "$c"
     return 0
   fi
   # .deb, snap and user-local installs.
@@ -186,7 +223,7 @@ find_code_cli() {
     /snap/bin/code \
     "$HOME/.local/bin/code"; do
     if [ -x "$c" ]; then
-      printf '%s\n' "$c"
+      resolve_code_cli "$c"
       return 0
     fi
   done
@@ -214,6 +251,15 @@ if [ "$MODE" = "build" ]; then
     echo "VSIX is at $VSIX" >&2
     exit 1
   }
+  echo "Using VS Code CLI: $CODE_CLI"
   "$CODE_CLI" --install-extension "$VSIX" --force
-  echo "Installed. Run 'Developer: Reload Window' in VS Code to load the new build."
+  installed_version="$("$CODE_CLI" --list-extensions --show-versions 2>/dev/null | grep -i '^jabofish\.jabodsh@' || true)"
+  if [ -z "$installed_version" ]; then
+    echo "error: the VSIX installed, but that VS Code does not list jabofish.jabodsh." >&2
+    echo "error: it may belong to a different VS Code than the window you are testing." >&2
+    echo "error: re-run with DSH_CODE_CLI=<the CLI of the tested window> (…/bin/code)." >&2
+    exit 1
+  fi
+  echo "Installed: $installed_version"
+  echo "Run 'Developer: Reload Window' in that same VS Code window to load the new build."
 fi
