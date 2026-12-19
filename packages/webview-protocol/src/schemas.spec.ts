@@ -10,6 +10,9 @@ import { featureRequestSchema, featureResponseSchema } from './feature-schemas.j
 describe('connection configuration', () => {
   it.each([
     ['0.2.3-alpha.4', true],
+    ['0.3.0-alpha.1', true],
+    ['0.3.0-rc.1', true],
+    ['0.3.0-rc.2', true],
     ['', true],
     ['^0.2.3', false],
     ['latest', false],
@@ -54,6 +57,28 @@ describe('subagent activity Webview protocol', () => {
     expect(
       hostMessageSchema.safeParse({ ...message, payload: { ...message.payload, toolName: '/tmp/file' } })
         .success,
+    ).toBe(false)
+  })
+})
+
+describe('session jobs activity Webview protocol', () => {
+  it('accepts only sessionId and running boolean', () => {
+    const message = {
+      type: 'event',
+      name: 'session.jobs.activity',
+      sequence: 2,
+      payload: { sessionId: 'session-1', running: true },
+    }
+    expect(hostMessageSchema.safeParse(message).success).toBe(true)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { sessionId: 'session-1', running: false } })
+        .success,
+    ).toBe(true)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { ...message.payload, command: 'secret' } }).success,
+    ).toBe(false)
+    expect(
+      hostMessageSchema.safeParse({ ...message, payload: { sessionId: '', running: true } }).success,
     ).toBe(false)
   })
 })
