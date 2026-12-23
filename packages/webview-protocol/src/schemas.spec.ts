@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_DIAGNOSTICS_TIMING_DURATION_MS,
   diagnosticsSnapshotSchema,
   hostEnvelopeSchema,
   hostMessageSchema,
@@ -13,6 +14,8 @@ describe('connection configuration', () => {
     ['0.3.0-alpha.1', true],
     ['0.3.0-rc.1', true],
     ['0.3.0-rc.2', true],
+    ['0.3.0-rc.3', true],
+    ['0.3.0-rc.4', true],
     ['', true],
     ['^0.2.3', false],
     ['latest', false],
@@ -154,6 +157,35 @@ describe('custom provider Webview protocol', () => {
 })
 
 describe('diagnostics Webview protocol', () => {
+  it('accepts only bounded Webview timing phases and durations without session context', () => {
+    for (const phase of ['webview-boot-to-open', 'webview-open-to-paint', 'webview-boot-to-paint'])
+      expect(
+        webviewRequestSchema.safeParse({
+          type: 'diagnostics.timing',
+          requestId: 'timing-1',
+          payload: { phase, durationMs: 42 },
+        }).success,
+      ).toBe(true)
+
+    const invalidPayloads: readonly Record<string, unknown>[] = [
+      { phase: 'session-open.total', durationMs: 1 },
+      { phase: 'webview-open-to-paint', durationMs: -1 },
+      { phase: 'webview-open-to-paint', durationMs: 1.5 },
+      { phase: 'webview-open-to-paint', durationMs: MAX_DIAGNOSTICS_TIMING_DURATION_MS + 1 },
+      { phase: 'webview-open-to-paint', durationMs: 1, sessionId: 'private-session' },
+      { phase: 'webview-open-to-paint', durationMs: 1, title: 'Private title' },
+      { phase: 'webview-open-to-paint' },
+    ]
+    for (const payload of invalidPayloads)
+      expect(
+        webviewRequestSchema.safeParse({
+          type: 'diagnostics.timing',
+          requestId: 'timing-invalid',
+          payload,
+        }).success,
+      ).toBe(false)
+  })
+
   it('keeps diagnostics response fields closed and bounded', () => {
     expect(
       diagnosticsSnapshotSchema.safeParse({
