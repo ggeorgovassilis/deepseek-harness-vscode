@@ -10,6 +10,7 @@ import {
   type TodoView,
 } from '@dsh-vscode/domain'
 import {
+  TURN_TIMINGS_LIMIT,
   reduceTimeline,
   appendedTextNodeChars,
   isRedundantTurnFailureNotice,
@@ -95,6 +96,7 @@ interface WindowMetadataSource {
   readonly lastSequence: number
   readonly activeTurn: number | undefined
   readonly tokenUsage: TranscriptWindow['tokenUsage']
+  readonly turnTimings: TranscriptWindow['turnTimings']
   readonly hasMore: boolean
   readonly before: number | undefined
   readonly historical: boolean
@@ -465,11 +467,28 @@ export class TranscriptWindowService {
         throw stale()
       const older = this.project(sessionId, page, previous.child, before, previous.cwd)
       const currentIds = new Set(previous.timeline.nodes.map((node) => node.id))
+      const turnTimings =
+        older.timeline.turnTimings === undefined
+          ? previous.timeline.turnTimings
+          : previous.timeline.turnTimings === undefined
+            ? older.timeline.turnTimings
+            : Object.fromEntries(
+                Object.entries({
+                  ...older.timeline.turnTimings,
+                  ...Object.fromEntries(
+                    Object.entries(previous.timeline.turnTimings).map(([turn, timing]) => [
+                      turn,
+                      { ...older.timeline.turnTimings?.[turn], ...timing },
+                    ]),
+                  ),
+                }).slice(-TURN_TIMINGS_LIMIT),
+              )
       const merged: Resident = {
         ...previous,
         expanded: true,
         timeline: {
           ...previous.timeline,
+          ...(turnTimings === undefined ? {} : { turnTimings }),
           nodes: [
             ...older.timeline.nodes.filter((node) => !currentIds.has(node.id)),
             ...previous.timeline.nodes,
@@ -702,6 +721,8 @@ export class TranscriptWindowService {
       }
     for (const entry of page.events) {
       this.rememberFact(resident, entry.event, entry.sequence, entry.coveredSequences?.length ?? 1)
+      const priorNodes = resident.timeline.nodes
+      const liveCount = resident.liveBodies.size
       this.restoreLiveBody(resident, entry.event)
       const previous = resident.timeline.nodes
       resident.timeline = reduceTimeline(resident.timeline, {
@@ -712,11 +733,13 @@ export class TranscriptWindowService {
       })
       this.rememberLiveBodies(resident, entry.event, previous)
       this.rememberChanges(resident, previous, entry.event, entry.sequence, entry.coveredSequences?.[0])
-      this.bound(resident)
+      // Metadata-only events cannot evict nodes. A settled live body can
+      // change the byte budget even when the reducer leaves the array intact.
+      if (resident.timeline.nodes === priorNodes && resident.liveBodies.size === liveCount)
+        this.boundTracking(resident, priorNodes)
+      else this.bound(resident)
       this.updateCurrentTodos(resident, entry.event)
     }
-    const restored = [...resident.timeline.nodes]
-    let previousIndex = -1
     const notices = (this.notices.get(sessionId) ?? []).filter(
       (entry) =>
         entry.range === undefined ||
@@ -725,6 +748,14 @@ export class TranscriptWindowService {
         ),
     )
     if (this.notices.has(sessionId)) this.notices.set(sessionId, notices)
+    // Each history event has already been bounded. Only restored notices can
+    // introduce new nodes that require another pass.
+    if (notices.length === 0) {
+      if (page.events.length === 0) this.boundTracking(resident, resident.timeline.nodes)
+      return resident
+    }
+    const restored = [...resident.timeline.nodes]
+    let previousIndex = -1
     for (const entry of notices) {
       if (
         restored.some((node) => node.id === entry.node.id) ||
@@ -1011,6 +1042,7 @@ export class TranscriptWindowService {
       return
     }
     const nodes = resident.timeline.nodes
+    if (nodes === previous) return
     // Only rows the reducer touched since `previous` can have changed their
     // streaming/running state; earlier rows were already reconciled.
     const start = resident.timeline.nodeChangeBase === previous ? (resident.timeline.nodeChangeStart ?? 0) : 0
@@ -1251,24 +1283,7 @@ export class TranscriptWindowService {
     for (const id of resident.sources.keys()) if (!kept.has(id)) resident.sources.delete(id)
     for (const id of resident.rawChars.keys()) if (!kept.has(id)) resident.rawChars.delete(id)
     const evicted = source.length > nodes.length
-    // All bookkeeping is bounded too; a partial turn never claims exact aggregate usage.
-    const tracking = Object.entries(resident.timeline.turnUsageTracking ?? {})
-      .slice(-8)
-      .map(
-        ([key, value]) =>
-          [key, value.attempts.length > 256 ? { ...value, invalid: true, attempts: [] } : value] as const,
-      )
-    const { nodeChangeBase: _base, closedTurns, ...rest } = resident.timeline
-    void _base
-    resident.timeline = {
-      ...rest,
-      nodes,
-      nodeChangeStart: 0,
-      ...(closedTurns === undefined ? {} : { closedTurns: closedTurns.slice(-64) }),
-      stepTimings: Object.fromEntries(Object.entries(resident.timeline.stepTimings ?? {}).slice(-64)),
-      turnUsageTracking: Object.fromEntries(tracking),
-      commandModes: Object.fromEntries(Object.entries(resident.timeline.commandModes ?? {}).slice(-64)),
-    }
+    this.boundTracking(resident, nodes)
     if (evicted && !preferOlder) {
       resident.hasMore = true
       // Evicted rows stay in DSH. Their raw boundary, not a display index, enables rereading.
@@ -1276,6 +1291,39 @@ export class TranscriptWindowService {
         .filter(([id]) => !contextIds.has(id))
         .map(([, source]) => source.from)
       if (positions.length > 0) resident.before = Math.min(...positions)
+    }
+  }
+
+  private boundTracking(resident: Resident, nodes: readonly TimelineNode[]): void {
+    // All bookkeeping is bounded too; a partial turn never claims exact aggregate usage.
+    const currentTracking = resident.timeline.turnUsageTracking
+    const keys = currentTracking === undefined ? [] : Object.keys(currentTracking)
+    const needsTrackingTrim =
+      keys.length > 8 || keys.some((key) => currentTracking![key]!.attempts.length > 256)
+    const tracking =
+      currentTracking === undefined
+        ? EMPTY_TRACKING_RECORD
+        : needsTrackingTrim
+          ? Object.fromEntries(
+              keys.slice(-8).map((key) => {
+                const value = currentTracking[key]!
+                return [key, value.attempts.length > 256 ? { ...value, invalid: true, attempts: [] } : value]
+              }),
+            )
+          : currentTracking
+    const { nodeChangeBase: _base, closedTurns, turnTimings, ...rest } = resident.timeline
+    void _base
+    resident.timeline = {
+      ...rest,
+      nodes,
+      nodeChangeStart: 0,
+      ...(closedTurns === undefined
+        ? {}
+        : { closedTurns: closedTurns.length > 64 ? closedTurns.slice(-64) : closedTurns }),
+      ...(turnTimings === undefined ? {} : { turnTimings: boundedRecord(turnTimings, TURN_TIMINGS_LIMIT) }),
+      stepTimings: boundedRecord(resident.timeline.stepTimings, 64),
+      turnUsageTracking: tracking,
+      commandModes: boundedRecord(resident.timeline.commandModes, 64),
     }
   }
 
@@ -1305,12 +1353,18 @@ export class TranscriptWindowService {
         ...(resident.before === undefined ? {} : { beforeSequence: resident.before }),
         ...(resident.timeline.activeTurn === undefined ? {} : { activeTurn: resident.timeline.activeTurn }),
         ...(resident.timeline.tokenUsage === undefined ? {} : { tokenUsage: resident.timeline.tokenUsage }),
+        ...(resident.timeline.turnTimings === undefined
+          ? {}
+          : { turnTimings: resident.timeline.turnTimings }),
       },
       resident.cwd,
     )
+    // The window schema already validates every node. Only inspect individual
+    // cards when redaction may have removed a required presentation field.
+    const parsed = transcriptWindowSchema.safeParse(safe)
+    if (parsed.success) return parsed.data as TranscriptWindow
     if (typeof safe === 'object' && safe !== null && 'nodes' in safe && Array.isArray(safe.nodes)) {
       safe.nodes = safe.nodes.map((node: unknown) => {
-        if (transcriptNodeSchema.safeParse(node).success) return node
         // A path outside the workspace removes a required read/diff field.
         // Degrade that card alone, just as the existing public event mapper does.
         if (
@@ -1320,15 +1374,14 @@ export class TranscriptWindowService {
           node.kind === 'tool' &&
           'tool' in node &&
           typeof node.tool === 'object' &&
-          node.tool !== null
+          node.tool !== null &&
+          'presentation' in node.tool &&
+          !transcriptNodeSchema.safeParse(node).success
         ) {
           const { presentation: _presentation, ...tool } = node.tool as Record<string, unknown>
           void _presentation
-          const fallback = { ...node, tool }
-          transcriptNodeSchema.parse(fallback)
-          return fallback
+          return { ...node, tool }
         }
-        transcriptNodeSchema.parse(node)
         return node
       })
     }
@@ -1350,6 +1403,7 @@ export class TranscriptWindowService {
       lastSequence: resident.timeline.lastSequence,
       activeTurn: resident.timeline.activeTurn,
       tokenUsage: resident.timeline.tokenUsage,
+      turnTimings: resident.timeline.turnTimings,
       hasMore: resident.hasMore,
       before: resident.before,
       historical: resident !== this.tail,
@@ -1723,6 +1777,19 @@ function textUpdate(
       ? { reasoningLength: oldReasoning.length }
       : {}),
   }
+}
+
+// Timeline records are immutable. Keep already-bounded records shared across
+// events and copy only when the original truncation would change their values.
+const EMPTY_TRACKING_RECORD: Readonly<Record<string, never>> = Object.freeze({})
+
+function boundedRecord<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  limit: number,
+): Readonly<Record<string, T>> {
+  if (record === undefined) return EMPTY_TRACKING_RECORD
+  if (Object.keys(record).length <= limit) return record
+  return Object.fromEntries(Object.entries(record).slice(-limit))
 }
 
 function empty(sessionId: string): TimelineState {

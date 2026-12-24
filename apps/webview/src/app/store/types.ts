@@ -74,7 +74,7 @@ import type {
   UserQuestion,
   WorkspaceSummary,
 } from '@dsh-vscode/domain'
-import type { TimelineState, TimelineNode } from '@dsh-vscode/timeline'
+import type { AgentFlowPayload, AgentFlowProjection, TimelineState, TimelineNode } from '@dsh-vscode/timeline'
 import type { JobFollowState } from './job-follow.js'
 import type { PluginInstallInput, PluginInstallRecoveryState } from '../plugin-install-recovery.js'
 import type { SessionModelDirectoryState } from './model-directory-state.js'
@@ -143,6 +143,8 @@ export type WebviewBackendState =
  * yet and is treated as the side bar, the surface every Webview starts as.
  */
 export interface SurfaceAssignment {
+  /** Only while the assigned editor is waiting for its first session window. */
+  readonly opening?: true
   readonly kind: 'sidebar' | 'editor'
   /** The session an editor tab is bound to; absent for the side bar. */
   readonly sessionId?: string
@@ -275,6 +277,8 @@ export interface AppState extends SessionModelDirectoryState {
   readonly drawer: 'sessions' | 'jobs' | 'subagents' | 'settings' | 'schedules' | undefined
   /** Host-assigned surface identity; undefined until `ui.surface.assigned` arrives. */
   readonly surface?: SurfaceAssignment | undefined
+  /** VS Code panel visibility, independent of Chromium document visibility. */
+  readonly editorVisible?: boolean
   /** Editor-area chat tabs the Host currently holds. */
   readonly editorChats: number
   readonly surfaceError?: { readonly message: string } | undefined
@@ -502,7 +506,15 @@ export interface AppActions {
   /** Recover the active install result using its original request id. */
   recoverPluginInstall(): Promise<void>
   /** Lazily load one parent's subagent catalog level (`subagent.list`). */
-  loadSubagentChildren(sessionId: string): Promise<SubagentCatalog | undefined>
+  loadSubagentChildren(sessionId: string, signal?: AbortSignal): Promise<SubagentCatalog | undefined>
+  /** Read one catalogued child agent's bounded sanitised flow projection (`flow.read`). */
+  readAgentFlow(sessionId: string, signal?: AbortSignal): Promise<AgentFlowProjection | undefined>
+  /** Read one selected flow node's bounded redacted payload from a child session (`flow.payload`). */
+  readAgentFlowPayload(
+    sessionId: string,
+    sourceId: string,
+    signal?: AbortSignal,
+  ): Promise<AgentFlowPayload | undefined>
   /** Run the host-mediated save flow for one session (`session.export`). */
   exportSession(options: SessionExportOptions): Promise<void>
   /** Ask the Host to close every editor chat tab and make the side bar live again. */

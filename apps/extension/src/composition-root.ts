@@ -175,6 +175,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     listCurrentArchivedSessionIds,
     ensureCurrentWorkspace,
     invalidateCurrentWorkspaceSessionDetails,
+    requireSessionNavigation,
     requireCurrentWorkspaceSession,
     requireCurrentWorkspaceId,
     requireOwnedQueuedInput,
@@ -431,6 +432,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     taskFocus,
     promptTemplateUseCases,
     currentWorkspaceFolders,
+    advancedUseCases,
   })
   const gateway = createRequestGateway({
     responseRendered: (sessionId, turn, chatFocused) => completionCue.rendered(sessionId, turn, chatFocused),
@@ -463,6 +465,7 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     listCurrentWorkspaces,
     listCurrentArchivedSessionIds,
     ensureCurrentWorkspace,
+    requireSessionNavigation,
     requireCurrentWorkspaceSession,
     requireCurrentWorkspaceId,
     requireOwnedQueuedInput,
@@ -564,6 +567,8 @@ export function createCompositionRoot(context: vscode.ExtensionContext): Composi
     openDroppedSession,
     sessionNavigation,
     openSessionIds: gateway.openSessionIds,
+    readSessionCwd: async (sessionId, signal) =>
+      (await requireCurrentWorkspaceSession(sessionId, signal)).cwd,
     surfaceSessionId: (surfaceId) =>
       transcript.hasSurface(surfaceId) ? transcript.forSurface(surfaceId).activeSessionId() : undefined,
     surfaces,

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import path from 'node:path'
 import type { BackendEvent, SessionHistoryEvent, SessionHistoryPage } from '@dsh-vscode/domain'
+import type { TimelineState, TimelineNode } from '@dsh-vscode/timeline'
 import {
   TRANSCRIPT_MAX_CHARS,
   TRANSCRIPT_MAX_NODES,
@@ -58,6 +59,86 @@ function fixture(
 afterEach(() => vi.useRealTimers())
 
 describe('Host transcript windows', () => {
+  it('bounds each historical change once and restores retained notices', () => {
+    const client = fixture()
+    const access = client.service as unknown as { bound: (resident: unknown) => void }
+    const bound = vi.spyOn(access, 'bound')
+    try {
+      const events = Array.from({ length: 10 }, (_, i) => message(i + 1))
+      const window = client.open(events)
+      expect(window.nodes).toHaveLength(10)
+      expect(bound).toHaveBeenCalledTimes(10)
+
+      const other = fixture()
+      try {
+        other.service.accept({ type: 'notice', sessionId, level: 'warning', text: 'Retained notice' })
+        const restored = other.open(events)
+        expect(restored.nodes).toEqual(
+          expect.arrayContaining([expect.objectContaining({ kind: 'notice', text: 'Retained notice' })]),
+        )
+      } finally {
+        other.service.dispose()
+      }
+    } finally {
+      bound.mockRestore()
+      client.service.dispose()
+    }
+  })
+
+  it('reuses bounded immutable tracking records and trims oversized tracking', () => {
+    const { service } = fixture()
+    const access = service as unknown as {
+      boundTracking: (resident: { timeline: TimelineState }, nodes: readonly TimelineNode[]) => void
+    }
+    const stepTimings = Object.freeze({
+      step: { stepStartTime: null, firstTokenTime: null, completedTime: null },
+    })
+    const turnUsageTracking = Object.freeze({ turn: { turnStarted: true, invalid: false, attempts: [] } })
+    const commandModes = Object.freeze({ turn: 'plan' as const })
+    const nodes: readonly TimelineNode[] = []
+    const resident = {
+      timeline: {
+        sessionId,
+        nodes,
+        lastSequence: 1,
+        stepTimings,
+        turnUsageTracking,
+        commandModes,
+      } as TimelineState,
+    }
+    access.boundTracking(resident, nodes)
+    expect(resident.timeline.stepTimings).toBe(stepTimings)
+    expect(resident.timeline.turnUsageTracking).toBe(turnUsageTracking)
+    expect(resident.timeline.commandModes).toBe(commandModes)
+
+    const attempts = Array.from({ length: 257 }, () => ({ inputTokens: 1, outputTokens: 1 }))
+    const modes = Object.fromEntries(Array.from({ length: 70 }, (_, i) => ['k' + i, 'plan' as const]))
+    const turns = Object.fromEntries(
+      Array.from({ length: 9 }, (_, i) => [
+        't' + i,
+        {
+          turnStarted: true,
+          invalid: false,
+          attempts: i === 8 ? attempts : [],
+        },
+      ]),
+    )
+    resident.timeline = {
+      ...resident.timeline,
+      commandModes: modes,
+      turnUsageTracking: turns,
+      closedTurns: Array.from({ length: 80 }, (_, i) => i),
+      nodeChangeBase: nodes,
+    }
+    access.boundTracking(resident, nodes)
+    expect(Object.keys(resident.timeline.commandModes ?? {})).toEqual(Object.keys(modes).slice(-64))
+    expect(Object.keys(resident.timeline.turnUsageTracking ?? {})).toEqual(Object.keys(turns).slice(-8))
+    expect(resident.timeline.turnUsageTracking?.t8).toMatchObject({ invalid: true, attempts: [] })
+    expect(resident.timeline.closedTurns).toEqual(Array.from({ length: 64 }, (_, i) => i + 16))
+    expect(resident.timeline.nodeChangeBase).toBeUndefined()
+    expect(turns.t8?.attempts).toHaveLength(257)
+    service.dispose()
+  })
   it.each(['message.delta', 'reasoning.delta'] as const)(
     'keeps all %s content intact above the former preview budget',
     async (type) => {
@@ -126,6 +207,29 @@ describe('Host transcript windows', () => {
     const aborted = new AbortController()
     aborted.abort()
     expect(() => client.service.fullNode(sessionId, 'm-1', window.revision, aborted.signal)).toThrow()
+    client.service.dispose()
+  })
+
+  it('publishes mapped turn boundary times as bounded window metadata', async () => {
+    const client = fixture()
+    client.open()
+    client.service.accept({ type: 'turn.started', sessionId, turn: 1, time: 1_000, sequence: 1 })
+    await Promise.resolve()
+    client.service.acknowledge(sessionId, client.posted.at(-1)!.revision)
+    client.service.accept({
+      type: 'turn.ended',
+      sessionId,
+      turn: 1,
+      reason: 'completed',
+      time: 2_000,
+      sequence: 2,
+    })
+    await Promise.resolve()
+    const window = client.posted.at(-1)!
+    expect(window.turnTimings).toEqual({
+      '1': { startedAt: 1_000, endedAt: 2_000, endReason: 'completed' },
+    })
+    expect(transcriptWindowSchema.safeParse(window).success).toBe(true)
     client.service.dispose()
   })
 
